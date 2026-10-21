@@ -1,0 +1,2 @@
+*.c whitespace=indent-with-non-tab,tabwidth=8
+*.h whitespace=indent-with-non-tab,tabwidth=8
