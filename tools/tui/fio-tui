@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+# Copyright 2026 Nutanix Inc
+# Author: Thanos Makatos <thanos.makatos@nutanix.com>
+
+"""Runs fio-tui from a source checkout without installing it.
+
+If the dependencies are missing from the running interpreter, the virtualenv
+next to this script (.venv) is used instead when present.
+"""
+
+import os
+import sys
+
+here = os.path.dirname(os.path.realpath(__file__))
+venv = os.path.join(here, ".venv")
+venv_python = os.path.join(venv, "bin", "python")
+
+try:
+    import textual  # noqa: F401
+    import textual_plotext  # noqa: F401
+except ImportError:
+    if os.access(venv_python, os.X_OK) and os.path.realpath(sys.prefix) != os.path.realpath(venv):
+        os.execv(venv_python, [venv_python, os.path.realpath(__file__), *sys.argv[1:]])
+    sys.exit(
+        "fio-tui: missing dependencies (textual, textual-plotext, textual-serve).\n"
+        "Set up a virtualenv with Python >= 3.9:\n"
+        f"  python3.12 -m venv {here}/.venv && {here}/.venv/bin/pip install -e {here}"
+    )
+
+sys.path.insert(0, here)
+
+from fio_tui.__main__ import main  # noqa: E402
+
+sys.exit(main())

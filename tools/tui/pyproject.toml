@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fio-tui"
+dynamic = ["version"]
+authors = [{ name = "Thanos Makatos", email = "thanos.makatos@nutanix.com" }]
+license = "GPL-2.0-only"
+description = "Live fio performance plots with on-the-fly workload changes"
+requires-python = ">=3.9"
+dependencies = [
+    "textual>=1.0",
+    "textual-plotext>=1.0",
+    "textual-serve>=1.1",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+fio-tui = "fio_tui.__main__:main"
+
+[tool.setuptools]
+packages = ["fio_tui"]
+
+[tool.setuptools.dynamic]
+version = { attr = "fio_tui.__version__" }
