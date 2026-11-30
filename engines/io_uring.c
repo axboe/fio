@@ -136,6 +136,7 @@ enum uring_cmd_read_mode {
 enum uring_dmabuf_type {
 	FIO_URING_DMABUF_NONE = 0,
 	FIO_URING_DMABUF_UDMABUF,
+	FIO_URING_DMABUF_ROCM,
 };
 
 struct io_sq_ring {
@@ -209,6 +210,8 @@ struct ioring_data {
 	struct fio_dmabuf *dmabuf;
 	int *dmabuf_target_fds;
 	unsigned int nr_dmabuf_targets;
+	bool dmabuf_sync_write;
+	bool dmabuf_sync_read;
 };
 
 struct ioring_options {
@@ -242,6 +245,7 @@ struct ioring_options {
 	unsigned int verify_bytchk;
 	unsigned int read_mode;
 	enum uring_dmabuf_type dmabuf;
+	unsigned int dmabuf_gpu_id;
 };
 
 static unsigned int enter_flags = IORING_ENTER_GETEVENTS;
@@ -707,7 +711,21 @@ static struct fio_option options[] = {
 			    .oval = FIO_URING_DMABUF_UDMABUF,
 			    .help = "Use udmabuf-backed dmabuf buffers"
 			  },
+			  { .ival = "rocm",
+			    .oval = FIO_URING_DMABUF_ROCM,
+			    .help = "Use AMD GPU memory exported by ROCm"
+			  },
 		},
+		.category = FIO_OPT_C_ENGINE,
+		.group	= FIO_OPT_G_IOURING,
+	},
+	{
+		.name	= "dmabuf_gpu_id",
+		.lname	= "GPU for dmabuf IO buffers",
+		.type	= FIO_OPT_INT,
+		.off1	= offsetof(struct ioring_options, dmabuf_gpu_id),
+		.help	= "ID of the GPU to allocate dmabuf IO buffers from",
+		.def	= "0",
 		.category = FIO_OPT_C_ENGINE,
 		.group	= FIO_OPT_G_IOURING,
 	},
@@ -838,6 +856,10 @@ fio_ioring_dmabuf_ops(enum uring_dmabuf_type type)
 	case FIO_URING_DMABUF_UDMABUF:
 		return &fio_udmabuf_ops;
 #endif
+#ifdef CONFIG_ROCM_DMABUF
+	case FIO_URING_DMABUF_ROCM:
+		return &fio_rocm_dmabuf_ops;
+#endif
 	default:
 		return NULL;
 	}
@@ -883,6 +905,7 @@ static int fio_ioring_iomem_alloc(struct thread_data *td, size_t total_mem)
 	}
 	ld->dmabuf->ops = ops;
 	ld->dmabuf->fd = -1;
+	ld->dmabuf->gpu_id = o->dmabuf_gpu_id;
 
 	if (ops->alloc(td, ld->dmabuf, total_mem)) {
 		free(ld->dmabuf);
@@ -894,6 +917,23 @@ static int fio_ioring_iomem_alloc(struct thread_data *td, size_t total_mem)
 	dprint(FD_MEM, "iouring dmabuf %s %llu %p\n", ops->name,
 	       (unsigned long long) total_mem, td->orig_buffer);
 	return 0;
+}
+
+/*
+ * For exporters where fio's buffer is a host shadow of the device memory:
+ * copy the data of an IO to the device before a write is issued, or from the
+ * device once a read has completed. These are only done if something looks
+ * at the data, see fio_ioring_post_init(), and outside of the time accounted
+ * as completion latency.
+ */
+static int fio_ioring_dmabuf_sync(struct thread_data *td, struct io_u *io_u,
+				  size_t len, bool to_device)
+{
+	struct ioring_data *ld = td->io_ops_data;
+	struct fio_dmabuf *b = ld->dmabuf;
+	size_t offset = (char *) io_u->xfer_buf - (char *) b->ptr;
+
+	return b->ops->sync(b, offset, len, to_device);
 }
 
 static void fio_ioring_close_dmabuf_targets(struct ioring_data *ld)
@@ -1056,7 +1096,8 @@ static int fio_ioring_prep(struct thread_data *td, struct io_u *io_u)
 		if (o->fixedbufs || o->dmabuf) {
 			sqe->opcode = fixed_ddir_to_op[io_u->ddir];
 			if (o->dmabuf)
-				sqe->addr = (unsigned long)io_u->xfer_buf -
+				sqe->addr = ld->dmabuf->offset +
+					    (unsigned long)io_u->xfer_buf -
 					    (unsigned long)td->orig_buffer;
 			else
 				sqe->addr = (unsigned long) io_u->xfer_buf;
@@ -1324,6 +1365,13 @@ static struct io_u *fio_ioring_event(struct thread_data *td, int event)
 	io_u = (struct io_u *) (uintptr_t) cqe->user_data;
 
 	/* trim returns 0 on success */
+	if (ld->dmabuf_sync_read && io_u->ddir == DDIR_READ && cqe->res > 0 &&
+	    cqe->res <= io_u->xfer_buflen &&
+	    fio_ioring_dmabuf_sync(td, io_u, cqe->res, false)) {
+		io_u->error = EIO;
+		return io_u;
+	}
+
 	if (cqe->res == io_u->xfer_buflen ||
 	    (io_u->ddir == DDIR_TRIM && !cqe->res)) {
 		io_u->error = 0;
@@ -1604,6 +1652,12 @@ static enum fio_q_status fio_ioring_queue(struct thread_data *td,
 
 		io_u_mark_submit(td, 1);
 		io_u_mark_complete(td, 1);
+		return FIO_Q_COMPLETED;
+	}
+
+	if (ld->dmabuf_sync_write && io_u->ddir == DDIR_WRITE &&
+	    fio_ioring_dmabuf_sync(td, io_u, io_u->xfer_buflen, true)) {
+		io_u->error = EIO;
 		return FIO_Q_COMPLETED;
 	}
 
@@ -1995,6 +2049,26 @@ static int fio_ioring_post_init(struct thread_data *td)
 	}
 
 	memset(ld->sqes, 0, ld->iodepth * sizeof(*ld->sqes) << ld->is_uring_cmd_eng);
+
+	if (ld->dmabuf && ld->dmabuf->ops->sync) {
+		struct fio_dmabuf *b = ld->dmabuf;
+
+		/*
+		 * The IO buffers are a host shadow of the device memory.
+		 * Copying costs submission time, so only do it per IO if the
+		 * contents matter: writes if they are verified or the buffers
+		 * are refilled, reads if they are verified. Otherwise writes
+		 * send the initial contents of the buffers, copy them to the
+		 * device once.
+		 */
+		if (td_write(td) && b->ops->sync(b, 0, b->size, true)) {
+			td_verror(td, EIO, "dmabuf sync");
+			return 1;
+		}
+		ld->dmabuf_sync_read = td->o.verify != VERIFY_NONE;
+		ld->dmabuf_sync_write = td->o.verify != VERIFY_NONE ||
+					(td->flags & TD_F_REFILL_BUFFERS);
+	}
 
 	if (o->registerfiles) {
 		err = fio_ioring_register_files(td);
