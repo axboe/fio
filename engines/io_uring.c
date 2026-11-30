@@ -212,7 +212,8 @@ struct buf_udma {
 	size_t size;
 	int dmabuf_fd;
 	int memfd;
-	int target_fd;
+	int *target_fds;
+	unsigned int nr_targets;
 };
 
 struct ioring_options {
@@ -841,7 +842,6 @@ static int fio_ioring_iomem_alloc(struct thread_data *td, size_t total_mem)
 	}
 	ld->dmabuf->dmabuf_fd = -1;
 	ld->dmabuf->memfd = -1;
-	ld->dmabuf->target_fd = -1;
 
 	switch (o->dmabuf) {
 	case FIO_URING_DMABUF_UDMABUF:
@@ -864,6 +864,19 @@ static int fio_ioring_iomem_alloc(struct thread_data *td, size_t total_mem)
 	return 0;
 }
 
+static void fio_ioring_close_dmabuf_targets(struct buf_udma *b)
+{
+	unsigned int i;
+
+	for (i = 0; i < b->nr_targets; i++) {
+		if (b->target_fds[i] >= 0)
+			close(b->target_fds[i]);
+	}
+	free(b->target_fds);
+	b->target_fds = NULL;
+	b->nr_targets = 0;
+}
+
 static void fio_ioring_iomem_free(struct thread_data *td)
 {
 	struct ioring_data *ld = td->io_ops_data;
@@ -882,59 +895,74 @@ static void fio_ioring_iomem_free(struct thread_data *td)
 			close(ld->dmabuf->dmabuf_fd);
 		if (ld->dmabuf->memfd >= 0)
 			close(ld->dmabuf->memfd);
-		if (ld->dmabuf->target_fd >= 0)
-			close(ld->dmabuf->target_fd);
+		fio_ioring_close_dmabuf_targets(ld->dmabuf);
 		free(ld->dmabuf);
 		ld->dmabuf = NULL;
 	}
 	td->orig_buffer = NULL;
 }
 
+/*
+ * A dmabuf registered buffer is bound to the file it was registered against,
+ * and each registration is a separate device attachment and DMA mapping of
+ * the whole dmabuf. So register the dmabuf once per target file, in the
+ * buffer table slot matching the file number, and let each IO address its
+ * io_u buffer by offset.
+ */
 static int fio_ioring_register_dmabuf_buffers(struct thread_data *td,
-					      struct ioring_data *ld, int depth)
+					      struct ioring_data *ld)
 {
+	unsigned int i, nr = td->o.nr_files;
 	struct io_uring_rsrc_register reg = {
-		.nr = depth,
+		.nr = nr,
 		.flags = IORING_RSRC_REGISTER_SPARSE,
 	};
+	struct buf_udma *b = ld->dmabuf;
 	struct io_uring_regbuf_desc *rbs;
 	struct io_uring_rsrc_update2 up;
-	struct fio_file *f = td->files[0];
-	int i, ret, nr = td->o.iodepth;
-	bool opened = false;
+	struct fio_file *f;
+	int ret;
 
 	ret = syscall(__NR_io_uring_register, ld->ring_fd,
 		IORING_REGISTER_BUFFERS2, &reg, sizeof(reg));
 	if (ret < 0) {
-		log_err("fio: failed to register %d sparse buffers: %s\n",
-			depth, strerror(errno));
+		log_err("fio: failed to register %u sparse buffers: %s\n",
+			nr, strerror(errno));
 		return ret;
 	}
 
 	rbs = calloc(nr, sizeof(*rbs));
-	if (!rbs)
+	b->target_fds = malloc(nr * sizeof(int));
+	if (!rbs || !b->target_fds) {
+		free(rbs);
+		errno = ENOMEM;
 		return -1;
+	}
+	for (i = 0; i < nr; i++)
+		b->target_fds[i] = -1;
+	b->nr_targets = nr;
 
 	/*
 	 * The buffers are attached to the device that will DMA to/from them,
-	 * so registration needs the target fd.
+	 * so registration needs the target fds. Keep them, IO has to be
+	 * issued against the very same open files.
 	 */
-	if (f->fd == -1) {
-		if (generic_open_file(td, f)) {
+	for_each_file(td, f, i) {
+		if (f->fd == -1 && generic_open_file(td, f)) {
 			log_err("fio: failed to open %s for dmabuf buffer "
 				"registration\n", f->file_name);
 			free(rbs);
+			errno = EINVAL;
 			return -1;
 		}
-		opened = true;
-	}
+		b->target_fds[i] = f->fd;
+		f->fd = -1;
 
-	for (i = 0; i < nr; i++) {
 		rbs[i].type = IO_REGBUF_TYPE_DMABUF;
 		/* uaddr and size must be zero for IO_REGBUF_TYPE_DMABUF */
-		rbs[i].dmabuf_fd = ld->dmabuf->dmabuf_fd;
-		rbs[i].target_fd = f->fd;
-		dprint(FD_IO, "iouring dmabuf reg[%d] tfd=%d dfd=%d\n",
+		rbs[i].dmabuf_fd = b->dmabuf_fd;
+		rbs[i].target_fd = b->target_fds[i];
+		dprint(FD_IO, "iouring dmabuf reg[%u] tfd=%d dfd=%d\n",
 		       i, rbs[i].target_fd, rbs[i].dmabuf_fd);
 	}
 
@@ -945,28 +973,18 @@ static int fio_ioring_register_dmabuf_buffers(struct thread_data *td,
 
 	ret = syscall(__NR_io_uring_register, ld->ring_fd,
 		IORING_REGISTER_BUFFERS_UPDATE, &up, sizeof(up));
-	if (ret < 0)
+	if (ret >= 0 && ret != nr) {
+		log_err("fio: dmabuf fixed buffer update registered %d of %u "
+			"buffers\n", ret, nr);
+		errno = EINVAL;
+		ret = -1;
+	} else if (ret < 0) {
 		log_err("fio: dmabuf fixed buffer update failed: %s\n",
 			strerror(errno));
-
-	free(rbs);
-
-	if (ret < 0) {
-		if (opened) {
-			int fio_unused ret2;
-			ret2 = generic_close_file(td, f);
-		}
-		return ret;
 	}
 
-	/*
-	 * store the file descriptor so that it can be read from
-	 * fio_ioring_open_file correctly.
-	 */
-	ld->dmabuf->target_fd = f->fd;
-	if (opened)
-		f->fd = -1;
-	return 0;
+	free(rbs);
+	return ret < 0 ? ret : 0;
 }
 
 static void fio_ioring_prep_md(struct thread_data *td, struct io_u *io_u)
@@ -1014,7 +1032,10 @@ static int fio_ioring_prep(struct thread_data *td, struct io_u *io_u)
 			else
 				sqe->addr = (unsigned long) io_u->xfer_buf;
 			sqe->len = io_u->xfer_buflen;
-			sqe->buf_index = io_u->index;
+			if (o->dmabuf)
+				sqe->buf_index = f->fileno;
+			else
+				sqe->buf_index = io_u->index;
 		} else {
 			struct iovec *iov = &ld->iovecs[io_u->index];
 
@@ -1842,7 +1863,7 @@ retry:
 		if (ret < 0)
 			return ret;
 	} else if (o->dmabuf) {
-		ret = fio_ioring_register_dmabuf_buffers(td, ld, depth);
+		ret = fio_ioring_register_dmabuf_buffers(td, ld);
 		if (ret < 0)
 			return ret;
 	}
@@ -1853,6 +1874,7 @@ retry:
 static int fio_ioring_register_files(struct thread_data *td)
 {
 	struct ioring_data *ld = td->io_ops_data;
+	struct ioring_options *o = td->eo;
 	struct fio_file *f;
 	unsigned int i;
 	int ret;
@@ -1860,9 +1882,17 @@ static int fio_ioring_register_files(struct thread_data *td)
 	ld->fds = calloc(td->o.nr_files, sizeof(int));
 
 	for_each_file(td, f, i) {
-		ret = generic_open_file(td, f);
-		if (ret)
-			goto err;
+		/*
+		 * dmabuf buffers are bound to the files opened when they
+		 * were registered, those are the ones to register here.
+		 */
+		if (o->dmabuf) {
+			f->fd = ld->dmabuf->target_fds[i];
+		} else {
+			ret = generic_open_file(td, f);
+			if (ret)
+				goto err;
+		}
 		ld->fds[i] = f->fd;
 		f->engine_pos = i;
 	}
@@ -1880,7 +1910,7 @@ err:
 	 * an error.
 	 */
 	for_each_file(td, f, i) {
-		if (ret) {
+		if (ret && !o->dmabuf) {
 			int fio_unused ret2;
 			ret2 = generic_close_file(td, f);
 		} else
@@ -2116,11 +2146,6 @@ static int fio_ioring_init(struct thread_data *td)
 		if (fio_option_is_set(&td->o, mem_type)) {
 			log_err("fio: dmabuf cannot be combined with "
 				"mem/iomem\n");
-			return 1;
-		}
-		/* the buffers are attached to a single target device */
-		if (td->o.nr_files != 1) {
-			log_err("fio: dmabuf requires exactly one file\n");
 			return 1;
 		}
 	}
@@ -2394,7 +2419,7 @@ static int fio_ioring_open_file(struct thread_data *td, struct fio_file *f)
 	 * handling routine is needed for correctness for this case.
 	 */
 	if (ld && o->dmabuf) {
-		f->fd = ld->dmabuf->target_fd;
+		f->fd = ld->dmabuf->target_fds[f->fileno];
 		return 0;
 	}
 
