@@ -866,6 +866,37 @@ fio_ioring_dmabuf_ops(enum uring_dmabuf_type type)
 }
 
 /*
+ * The kernel only takes dmabufs of under 4GiB that are a multiple of the page
+ * size of the NVMe controller. Catch that here rather than have registration
+ * fail with -EINVAL. The dmabuf can be larger than what was asked for.
+ */
+#define FIO_URING_DMABUF_MAX_SIZE	(1ULL << 32)
+
+static int fio_ioring_check_dmabuf_size(struct fio_dmabuf *b)
+{
+	unsigned long long size = b->size;
+	off_t end;
+
+	end = lseek(b->fd, 0, SEEK_END);
+	if (end > 0)
+		size = end;
+
+	if (size >= FIO_URING_DMABUF_MAX_SIZE) {
+		log_err("fio: the dmabuf for the IO buffers is %llu bytes, "
+			"it has to be under 4GiB. Lower iodepth or the block "
+			"size.\n", size);
+		return 1;
+	}
+	if (size & page_mask) {
+		log_err("fio: the dmabuf for the IO buffers is %llu bytes, "
+			"which is not a multiple of the page size\n", size);
+		return 1;
+	}
+
+	return 0;
+}
+
+/*
  * iomem hooks. With dmabuf set, back td->orig_buffer with memory from the
  * dmabuf exporter so io_u buffers carved out of it can be registered with
  * io_uring as dmabuf-backed fixed buffers. With dmabuf=none, use malloc by
@@ -908,6 +939,12 @@ static int fio_ioring_iomem_alloc(struct thread_data *td, size_t total_mem)
 	ld->dmabuf->gpu_id = o->dmabuf_gpu_id;
 
 	if (ops->alloc(td, ld->dmabuf, total_mem)) {
+		free(ld->dmabuf);
+		ld->dmabuf = NULL;
+		return 1;
+	}
+	if (fio_ioring_check_dmabuf_size(ld->dmabuf)) {
+		ops->free(ld->dmabuf);
 		free(ld->dmabuf);
 		ld->dmabuf = NULL;
 		return 1;
@@ -984,10 +1021,10 @@ static int fio_ioring_register_dmabuf_buffers(struct thread_data *td,
 		.nr = nr,
 		.flags = IORING_RSRC_REGISTER_SPARSE,
 	};
-	struct io_uring_regbuf_desc *rbs;
-	int *fds;
+	struct io_uring_regbuf_desc rb;
 	struct io_uring_rsrc_update2 up;
 	struct fio_file *f;
+	int *fds;
 	int ret;
 
 	ret = syscall(__NR_io_uring_register, ld->ring_fd,
@@ -998,11 +1035,8 @@ static int fio_ioring_register_dmabuf_buffers(struct thread_data *td,
 		return ret;
 	}
 
-	rbs = calloc(nr, sizeof(*rbs));
 	fds = malloc(nr * sizeof(int));
-	if (!rbs || !fds) {
-		free(rbs);
-		free(fds);
+	if (!fds) {
 		errno = ENOMEM;
 		return -1;
 	}
@@ -1020,40 +1054,49 @@ static int fio_ioring_register_dmabuf_buffers(struct thread_data *td,
 		if (f->fd == -1 && generic_open_file(td, f)) {
 			log_err("fio: failed to open %s for dmabuf buffer "
 				"registration\n", f->file_name);
-			free(rbs);
 			errno = EINVAL;
 			return -1;
 		}
 		fds[i] = f->fd;
 		f->fd = -1;
 
-		rbs[i].type = IO_REGBUF_TYPE_DMABUF;
+		memset(&rb, 0, sizeof(rb));
+		rb.type = IO_REGBUF_TYPE_DMABUF;
 		/* uaddr and size must be zero for IO_REGBUF_TYPE_DMABUF */
-		rbs[i].dmabuf_fd = ld->dmabuf->fd;
-		rbs[i].target_fd = fds[i];
+		rb.dmabuf_fd = ld->dmabuf->fd;
+		rb.target_fd = fds[i];
 		dprint(FD_IO, "iouring dmabuf reg[%u] tfd=%d dfd=%d\n",
-		       i, rbs[i].target_fd, rbs[i].dmabuf_fd);
+		       i, rb.target_fd, rb.dmabuf_fd);
+
+		memset(&up, 0, sizeof(up));
+		up.flags = IORING_RSRC_UPDATE_EXTENDED;
+		up.offset = i;
+		up.data = (unsigned long long)(uintptr_t) &rb;
+		up.nr = 1;
+
+		ret = syscall(__NR_io_uring_register, ld->ring_fd,
+			IORING_REGISTER_BUFFERS_UPDATE, &up, sizeof(up));
+		if (ret == 1)
+			continue;
+		if (!ret)
+			errno = EINVAL;
+
+		ret = errno;
+		log_err("fio: failed to register the dmabuf for %s: %s\n",
+			f->file_name, strerror(ret));
+		if (ret == EOPNOTSUPP)
+			log_err("fio: dmabuf buffers need an NVMe block "
+				"device that is neither a multipath nor a "
+				"stacked device, and an exporter that supports "
+				"dynamic importers\n");
+		else if (ret == EINVAL)
+			log_err("fio: the dmabuf may not be mapped to the "
+				"device in page aligned segments\n");
+		errno = ret;
+		return -1;
 	}
 
-	memset(&up, 0, sizeof(up));
-	up.flags = IORING_RSRC_UPDATE_EXTENDED;
-	up.data = (unsigned long long)(uintptr_t) rbs;
-	up.nr = nr;
-
-	ret = syscall(__NR_io_uring_register, ld->ring_fd,
-		IORING_REGISTER_BUFFERS_UPDATE, &up, sizeof(up));
-	if (ret >= 0 && ret != nr) {
-		log_err("fio: dmabuf fixed buffer update registered %d of %u "
-			"buffers\n", ret, nr);
-		errno = EINVAL;
-		ret = -1;
-	} else if (ret < 0) {
-		log_err("fio: dmabuf fixed buffer update failed: %s\n",
-			strerror(errno));
-	}
-
-	free(rbs);
-	return ret < 0 ? ret : 0;
+	return 0;
 }
 
 static void fio_ioring_prep_md(struct thread_data *td, struct io_u *io_u)
@@ -1960,6 +2003,14 @@ retry:
 
 	fio_ioring_probe(td);
 
+	if (o->dmabuf && !(p.features & IORING_FEAT_REGBUF_TYPES)) {
+		log_err("fio: this kernel does not support dmabuf registered "
+			"buffers for io_uring, it has to be Linux 7.4 or "
+			"later\n");
+		errno = EOPNOTSUPP;
+		return -1;
+	}
+
 	if (o->fixedbufs) {
 		ret = syscall(__NR_io_uring_register, ld->ring_fd,
 				IORING_REGISTER_BUFFERS, ld->iovecs, depth);
@@ -2227,6 +2278,7 @@ static int fio_ioring_init(struct thread_data *td)
 	unsigned long long md_size;
 	int ret, i;
 	struct nvme_cmd_ext_io_opts *ext_opts;
+	struct fio_file *f;
 
 	/* sqthread submission requires registered files */
 	if (o->sqpoll_thread)
@@ -2254,6 +2306,19 @@ static int fio_ioring_init(struct thread_data *td)
 		}
 		if (!td->o.odirect) {
 			log_err("fio: dmabuf requires direct=1\n");
+			return 1;
+		}
+		if (o->hipri) {
+			log_err("fio: dmabuf cannot be combined with hipri, "
+				"the kernel does not support dmabuf buffers "
+				"on polled rings\n");
+			return 1;
+		}
+		for_each_file(td, f, i) {
+			if (f->filetype == FIO_TYPE_BLOCK)
+				continue;
+			log_err("fio: dmabuf requires NVMe block devices, %s "
+				"is not a block device\n", f->file_name);
 			return 1;
 		}
 		/*
