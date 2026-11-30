@@ -26,6 +26,7 @@
 #include "zbd.h"
 #include "nvme.h"
 #include "bsg.h"
+#include "dmabuf.h"
 #ifdef CONFIG_UDMABUF
 #include <linux/udmabuf.h>
 #endif
@@ -129,9 +130,8 @@ enum uring_cmd_read_mode {
 	FIO_URING_CMD_RMODE_PREFETCH,
 };
 /*
- * dmabuf exporter backing the pre-mapped IO buffers. Only "udmabuf" is
- * supported as of now, but can add support for GPU dmabuf exporters
- * in the future.
+ * dmabuf exporter backing the pre-mapped IO buffers. Each of them has a
+ * struct fio_dmabuf_ops, see fio_ioring_dmabuf_ops().
  */
 enum uring_dmabuf_type {
 	FIO_URING_DMABUF_NONE = 0,
@@ -204,16 +204,11 @@ struct ioring_data {
 	bool fua[DDIR_RWDIR_CNT];
 	enum bsg_write_mode wmode;
 	enum bsg_read_mode rmode;
-	struct buf_udma *dmabuf;
-};
 
-struct buf_udma {
-	void *ptr;
-	size_t size;
-	int dmabuf_fd;
-	int memfd;
-	int *target_fds;
-	unsigned int nr_targets;
+	/* dmabuf backed IO buffers and the files they are registered for */
+	struct fio_dmabuf *dmabuf;
+	int *dmabuf_target_fds;
+	unsigned int nr_dmabuf_targets;
 };
 
 struct ioring_options {
@@ -738,19 +733,30 @@ static int io_uring_enter(struct ioring_data *ld, unsigned int to_submit,
 #define BLOCK_URING_CMD_DISCARD	_IO(0x12, 0)
 #endif
 
-static int create_udmabuf(struct buf_udma *b, size_t size)
-{
 #ifdef CONFIG_UDMABUF
+struct udmabuf_data {
+	int memfd;
+};
+
+static int fio_udmabuf_alloc(struct thread_data *td, struct fio_dmabuf *b,
+			     size_t size)
+{
 	struct udmabuf_create create;
+	struct udmabuf_data *ud;
 	int memfd = -1, dmabuf_fd = -1, devfd = -1;
 	void *p;
 
 	size = (size + page_mask) & ~page_mask;
 
+	ud = calloc(1, sizeof(*ud));
+	if (!ud)
+		return -1;
+
 	devfd = open("/dev/udmabuf", O_RDWR);
 	if (devfd < 0) {
 		log_err("fio: failed to open /dev/udmabuf: %s\n",
 			strerror(errno));
+		free(ud);
 		return -1;
 	}
 
@@ -789,9 +795,10 @@ static int create_udmabuf(struct buf_udma *b, size_t size)
 	}
 
 	close(devfd);
+	ud->memfd = memfd;
+	b->priv = ud;
 	b->size = size;
-	b->dmabuf_fd = dmabuf_fd;
-	b->memfd = memfd;
+	b->fd = dmabuf_fd;
 	b->ptr = p;
 	dprint(FD_MEM, "udmabuf dmabuf_fd=%d memfd=%d size=%llu ptr=%p\n",
 	       dmabuf_fd, memfd, (unsigned long long) size, p);
@@ -802,19 +809,45 @@ err:
 	if (memfd >= 0)
 		close(memfd);
 	close(devfd);
+	free(ud);
 	return -1;
-#else
-	(void) b;
-	(void) size;
-	log_err("fio: dmabuf=udmabuf is not supported by this build\n");
-	return -1;
+}
+
+static void fio_udmabuf_free(struct fio_dmabuf *b)
+{
+	struct udmabuf_data *ud = b->priv;
+
+	munmap(b->ptr, b->size);
+	close(b->fd);
+	close(ud->memfd);
+	free(ud);
+}
+
+static const struct fio_dmabuf_ops fio_udmabuf_ops = {
+	.name	= "udmabuf",
+	.alloc	= fio_udmabuf_alloc,
+	.free	= fio_udmabuf_free,
+};
 #endif
+
+static const struct fio_dmabuf_ops *
+fio_ioring_dmabuf_ops(enum uring_dmabuf_type type)
+{
+	switch (type) {
+#ifdef CONFIG_UDMABUF
+	case FIO_URING_DMABUF_UDMABUF:
+		return &fio_udmabuf_ops;
+#endif
+	default:
+		return NULL;
+	}
 }
 
 /*
- * iomem hooks. When dmabuf=udmabuf, back td->orig_buffer with a udmabuf
- * region so io_u buffers carved out of it can be registered with io_uring
- * as dmabuf-backed fixed buffers. With dmabuf=none, use malloc by default.
+ * iomem hooks. With dmabuf set, back td->orig_buffer with memory from the
+ * dmabuf exporter so io_u buffers carved out of it can be registered with
+ * io_uring as dmabuf-backed fixed buffers. With dmabuf=none, use malloc by
+ * default.
  * Note:FIO_SKIPPABLE_IOMEM_ALLOC allows an explicit iomem= setting to override
  * these hooks and use fio's selected memory allocator instead.
  */
@@ -822,6 +855,7 @@ static int fio_ioring_iomem_alloc(struct thread_data *td, size_t total_mem)
 {
 	struct ioring_data *ld = td->io_ops_data;
 	struct ioring_options *o = td->eo;
+	const struct fio_dmabuf_ops *ops;
 
 	if (!o->dmabuf) {
 		if (td->o.mem_type != MEM_MALLOC) {
@@ -835,46 +869,44 @@ static int fio_ioring_iomem_alloc(struct thread_data *td, size_t total_mem)
 		return td->orig_buffer == NULL;
 	}
 
+	ops = fio_ioring_dmabuf_ops(o->dmabuf);
+	if (!ops) {
+		log_err("fio: the selected dmabuf exporter is not supported "
+			"by this build\n");
+		return 1;
+	}
+
 	ld->dmabuf = calloc(1, sizeof(*ld->dmabuf));
 	if (!ld->dmabuf) {
 		log_err("fio: failed to allocate dmabuf state\n");
 		return 1;
 	}
-	ld->dmabuf->dmabuf_fd = -1;
-	ld->dmabuf->memfd = -1;
+	ld->dmabuf->ops = ops;
+	ld->dmabuf->fd = -1;
 
-	switch (o->dmabuf) {
-	case FIO_URING_DMABUF_UDMABUF:
-		if (create_udmabuf(ld->dmabuf, total_mem) < 0) {
-			free(ld->dmabuf);
-			ld->dmabuf = NULL;
-			return 1;
-		}
-		break;
-	default:
-		log_err("fio: unsupported dmabuf exporter\n");
+	if (ops->alloc(td, ld->dmabuf, total_mem)) {
 		free(ld->dmabuf);
 		ld->dmabuf = NULL;
 		return 1;
 	}
 
 	td->orig_buffer = ld->dmabuf->ptr;
-	dprint(FD_MEM, "iouring dmabuf %llu %p\n",
+	dprint(FD_MEM, "iouring dmabuf %s %llu %p\n", ops->name,
 	       (unsigned long long) total_mem, td->orig_buffer);
 	return 0;
 }
 
-static void fio_ioring_close_dmabuf_targets(struct buf_udma *b)
+static void fio_ioring_close_dmabuf_targets(struct ioring_data *ld)
 {
 	unsigned int i;
 
-	for (i = 0; i < b->nr_targets; i++) {
-		if (b->target_fds[i] >= 0)
-			close(b->target_fds[i]);
+	for (i = 0; i < ld->nr_dmabuf_targets; i++) {
+		if (ld->dmabuf_target_fds[i] >= 0)
+			close(ld->dmabuf_target_fds[i]);
 	}
-	free(b->target_fds);
-	b->target_fds = NULL;
-	b->nr_targets = 0;
+	free(ld->dmabuf_target_fds);
+	ld->dmabuf_target_fds = NULL;
+	ld->nr_dmabuf_targets = 0;
 }
 
 static void fio_ioring_iomem_free(struct thread_data *td)
@@ -889,13 +921,8 @@ static void fio_ioring_iomem_free(struct thread_data *td)
 	}
 
 	if (ld && ld->dmabuf) {
-		if (ld->dmabuf->ptr)
-			munmap(ld->dmabuf->ptr, ld->dmabuf->size);
-		if (ld->dmabuf->dmabuf_fd >= 0)
-			close(ld->dmabuf->dmabuf_fd);
-		if (ld->dmabuf->memfd >= 0)
-			close(ld->dmabuf->memfd);
-		fio_ioring_close_dmabuf_targets(ld->dmabuf);
+		fio_ioring_close_dmabuf_targets(ld);
+		ld->dmabuf->ops->free(ld->dmabuf);
 		free(ld->dmabuf);
 		ld->dmabuf = NULL;
 	}
@@ -917,8 +944,8 @@ static int fio_ioring_register_dmabuf_buffers(struct thread_data *td,
 		.nr = nr,
 		.flags = IORING_RSRC_REGISTER_SPARSE,
 	};
-	struct buf_udma *b = ld->dmabuf;
 	struct io_uring_regbuf_desc *rbs;
+	int *fds;
 	struct io_uring_rsrc_update2 up;
 	struct fio_file *f;
 	int ret;
@@ -932,15 +959,17 @@ static int fio_ioring_register_dmabuf_buffers(struct thread_data *td,
 	}
 
 	rbs = calloc(nr, sizeof(*rbs));
-	b->target_fds = malloc(nr * sizeof(int));
-	if (!rbs || !b->target_fds) {
+	fds = malloc(nr * sizeof(int));
+	if (!rbs || !fds) {
 		free(rbs);
+		free(fds);
 		errno = ENOMEM;
 		return -1;
 	}
 	for (i = 0; i < nr; i++)
-		b->target_fds[i] = -1;
-	b->nr_targets = nr;
+		fds[i] = -1;
+	ld->dmabuf_target_fds = fds;
+	ld->nr_dmabuf_targets = nr;
 
 	/*
 	 * The buffers are attached to the device that will DMA to/from them,
@@ -955,13 +984,13 @@ static int fio_ioring_register_dmabuf_buffers(struct thread_data *td,
 			errno = EINVAL;
 			return -1;
 		}
-		b->target_fds[i] = f->fd;
+		fds[i] = f->fd;
 		f->fd = -1;
 
 		rbs[i].type = IO_REGBUF_TYPE_DMABUF;
 		/* uaddr and size must be zero for IO_REGBUF_TYPE_DMABUF */
-		rbs[i].dmabuf_fd = b->dmabuf_fd;
-		rbs[i].target_fd = b->target_fds[i];
+		rbs[i].dmabuf_fd = ld->dmabuf->fd;
+		rbs[i].target_fd = fds[i];
 		dprint(FD_IO, "iouring dmabuf reg[%u] tfd=%d dfd=%d\n",
 		       i, rbs[i].target_fd, rbs[i].dmabuf_fd);
 	}
@@ -1887,7 +1916,7 @@ static int fio_ioring_register_files(struct thread_data *td)
 		 * were registered, those are the ones to register here.
 		 */
 		if (o->dmabuf) {
-			f->fd = ld->dmabuf->target_fds[i];
+			f->fd = ld->dmabuf_target_fds[i];
 		} else {
 			ret = generic_open_file(td, f);
 			if (ret)
@@ -2419,7 +2448,7 @@ static int fio_ioring_open_file(struct thread_data *td, struct fio_file *f)
 	 * handling routine is needed for correctness for this case.
 	 */
 	if (ld && o->dmabuf) {
-		f->fd = ld->dmabuf->target_fds[f->fileno];
+		f->fd = ld->dmabuf_target_fds[f->fileno];
 		return 0;
 	}
 
