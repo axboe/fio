@@ -422,22 +422,22 @@ int64_t iolog_items_to_fetch(struct thread_data *td)
 {
 	struct timespec now;
 	uint64_t elapsed;
-	uint64_t for_1s;
-	int64_t items_to_fetch;
+	int64_t items_rate, items_to_fetch, items_consumed;
 
 	if (!td->io_log_highmark)
 		return 10;
 
-
 	fio_gettime(&now, NULL);
 	elapsed = ntime_since(&td->io_log_highmark_time, &now);
 	if (elapsed) {
-		for_1s = (td->io_log_highmark - td->io_log_current) * 1000000000 / elapsed;
-		items_to_fetch = for_1s - td->io_log_current;
+		items_consumed = td->io_log_highmark - td->io_log_current;
+		items_rate = items_consumed * 1000000000LL / elapsed;
+		items_to_fetch = items_rate - td->io_log_current;
 		if (items_to_fetch < 0)
 			items_to_fetch = 0;
-	} else
+	} else {
 		items_to_fetch = 0;
+	}
 
 	td->io_log_highmark = td->io_log_current + items_to_fetch;
 	td->io_log_checkmark = (td->io_log_highmark + 1) / 2;
