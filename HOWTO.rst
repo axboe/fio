@@ -2568,19 +2568,55 @@ with the caveat that when used on the command line, they must come after the
 
 .. option:: dmabuf=str : [io_uring]
 
-	Select the DMA-BUF exporter for the IO buffers. Allowed values are:
+	Select the DMA-BUF exporter for the IO buffers. The IO buffers are
+	allocated from the exporter and registered with io_uring as
+	DMA-BUF-backed fixed buffers, once for each file of the job, so that
+	the device DMAs directly to/from the DMA-BUF. Allowed values are:
 
 		**none**
 			Do not use DMA-BUF-backed buffers. This is the default.
 
 		**udmabuf**
 			Allocate the IO buffers from a udmabuf (``/dev/udmabuf``)
-			region and register them with io_uring as DMA-BUF-backed
-			fixed buffers, so that the device DMAs directly to/from the
-			DMA-BUF. Requires :option:`direct` =1; buffered IO is not
-			supported. Requires a kernel that supports the extended
-			buffer registration update. Not supported io_uring_cmd mode
-			as kernel lacks support for passthrough.
+			region, which is system memory.
+
+		**rocm**
+			Allocate the IO buffers from the memory of an AMD GPU and
+			export them with ROCm, for peer-to-peer IO between the
+			storage device and the GPU. :option:`dmabuf_gpu_id` selects
+			the GPU. Requires fio to be configured with
+			``--enable-rocm-dmabuf``.
+
+			GPU memory is not accessed from the CPU. fio fills and
+			verifies a buffer in host memory and copies between that
+			and the GPU: to the GPU before a write is queued, if
+			:option:`verify` or :option:`refill_buffers` is set, and
+			from the GPU after a read has completed, if :option:`verify`
+			is set. These copies are not part of the completion
+			latencies, but they are done by the job and lower the rate
+			at which it issues IO. Without these options the GPU memory
+			holds the initial contents of the IO buffers for writes and
+			:option:`scramble_buffers` has no effect, and the data read
+			stays on the GPU.
+
+			Whether the IO is peer-to-peer is up to the GPU driver. If
+			the storage device cannot reach the GPU memory, e.g. because
+			of how the two are connected, the driver may move the buffer
+			to system memory when it is registered, and IO still works.
+
+	Requires Linux 7.4 or later and :option:`direct` =1; buffered IO is not
+	supported. The files have to be NVMe block devices and not multipath or
+	stacked devices. :option:`hipri` is not supported, and neither are
+	:option:`fixedbufs` and :option:`iomem`, as the exporter provides the IO
+	buffers. The IO buffers, that is :option:`iodepth` times the largest
+	block size, are limited to 4GiB.
+	Not supported in io_uring_cmd mode as the kernel lacks support for
+	passthrough.
+
+.. option:: dmabuf_gpu_id=int : [io_uring]
+
+	The ID of the GPU that :option:`dmabuf` =rocm allocates the IO buffers
+	from, as numbered by ROCm. Default is 0.
 
 .. option:: nonvectored=int : [io_uring] [io_uring_cmd]
 

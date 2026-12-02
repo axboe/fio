@@ -1,0 +1,27 @@
+# Peer-to-peer IO between NVMe devices and the memory of an AMD GPU.
+#
+# Needs Linux 7.4 or later and fio configured with --enable-rocm-dmabuf.
+# The GPU memory is registered once for each of the devices.
+[global]
+ioengine=io_uring
+dmabuf=rocm
+dmabuf_gpu_id=0
+filename=/dev/nvme0n1:/dev/nvme1n1
+direct=1
+bs=128k
+iodepth=32
+runtime=30
+time_based=1
+group_reporting=1
+
+[p2p-randread]
+rw=randread
+
+# Verifying copies the data between the GPU and host memory, which costs
+# IOPS but is not part of the completion latencies.
+[p2p-verify]
+stonewall
+rw=write
+time_based=0
+size=1g
+verify=crc32c
