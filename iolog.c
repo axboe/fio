@@ -418,6 +418,8 @@ void write_iolog_close(struct thread_data *td)
 	td->iolog_buf = NULL;
 }
 
+#define IOLOG_DEFAULT_ITEMS_TO_FETCH	10
+
 int64_t iolog_items_to_fetch(struct thread_data *td)
 {
 	struct timespec now;
@@ -425,7 +427,7 @@ int64_t iolog_items_to_fetch(struct thread_data *td)
 	int64_t items_rate, items_to_fetch, items_consumed;
 
 	if (!td->io_log_highmark)
-		return 10;
+		return IOLOG_DEFAULT_ITEMS_TO_FETCH;
 
 	fio_gettime(&now, NULL);
 	elapsed = ntime_since(&td->io_log_highmark_time, &now);
@@ -433,8 +435,8 @@ int64_t iolog_items_to_fetch(struct thread_data *td)
 		items_consumed = td->io_log_highmark - td->io_log_current;
 		items_rate = items_consumed * 1000000000LL / elapsed;
 		items_to_fetch = items_rate - td->io_log_current;
-		if (items_to_fetch < 0)
-			items_to_fetch = 0;
+		if (items_to_fetch <= 0)
+			items_to_fetch = IOLOG_DEFAULT_ITEMS_TO_FETCH;
 	} else {
 		items_to_fetch = 0;
 	}
