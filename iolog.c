@@ -582,30 +582,38 @@ static bool read_iolog(struct thread_data *td)
 			continue;
 		}
 
-		if (rw == DDIR_READ)
+		switch (rw) {
+		case DDIR_READ:
 			reads++;
-		else if (rw == DDIR_WRITE) {
+			break;
+		case DDIR_WRITE:
 			/*
 			 * Don't add a write for ro mode
 			 */
 			if (read_only)
 				continue;
 			writes++;
-		} else if (rw == DDIR_TRIM) {
+			break;
+		case DDIR_TRIM:
 			/*
 			 * Don't add a trim for ro mode
 			 */
 			if (read_only)
 				continue;
 			trims++;
-		} else if (rw == DDIR_WAIT) {
+			break;
+		case DDIR_WAIT:
 			if (td->o.no_stall)
 				continue;
 			waits++;
-		} else if (rw == DDIR_INVAL) {
-		} else if (ddir_sync(rw)) {
-			syncs++;
-		} else {
+			break;
+		case DDIR_INVAL:
+			break;
+		default:
+			if (ddir_sync(rw)) {
+				syncs++;
+				break;
+			}
 			log_err("bad ddir: %d\n", rw);
 			continue;
 		}
