@@ -184,6 +184,7 @@ cuda13="no"
 libcufile="no"
 libhipfile="no"
 libmufile="no"
+libsufile="no"
 disable_lex=""
 disable_pmem="no"
 disable_native="no"
@@ -261,6 +262,8 @@ for opt do
   ;;
   --enable-libmufile) libmufile="yes"
   ;;
+  --enable-libsufile) libsufile="yes"
+  ;;
   --disable-native) disable_native="yes"
   ;;
   --with-ime=*) ime_path="$optarg"
@@ -334,6 +337,7 @@ if test "$show_help" = "yes" ; then
   echo "--enable-libcufile      Enable GPUDirect Storage cuFile support"
   echo "--enable-libhipfile     Enable ROCm hipFile support"
   echo "--enable-libmufile      Enable Moore Threads libmufile support"
+  echo "--enable-libsufile      Enable BIREN suFile support"
   echo "--disable-native        Don't build for native host"
   echo "--with-ime=             Install path for DDN's Infinite Memory Engine"
   echo "--enable-libiscsi       Enable iscsi support"
@@ -3065,6 +3069,37 @@ EOF
 fi
 
 ##########################################
+# libsufile probe
+if test "$libsufile" != "no" ; then
+cat > $TMPC << EOF
+#include <sufile.h>
+
+int main(int argc, char* argv[]) {
+   suFileDriverOpen();
+   return 0;
+}
+EOF
+  BIREN_PATH="${BIREN_HOME}"
+  SUFILE_CFLAGS="-I${BIREN_PATH}/supa/include -I${BIREN_PATH}/libsufile/include"
+  SUFILE_LIBS="-L${BIREN_PATH}/libsufile/lib \
+               -L${BIREN_PATH}/supa/lib \
+               -L${BIREN_PATH}/brumd/lib \
+               -Wl,-rpath,${BIREN_PATH}/libsufile/lib:${BIREN_PATH}/supa/lib:${BIREN_PATH}/brumd/lib \
+               -lsufile -lsupart -lsupa"
+  if compile_prog "$SUFILE_CFLAGS" "$SUFILE_LIBS" "libsufile"; then
+    libsufile="yes"
+    CFLAGS="$SUFILE_CFLAGS $CFLAGS"
+    LIBS="$SUFILE_LIBS $LIBS"
+  else
+    if test "$libsufile" = "yes" ; then
+      feature_not_found "libsufile" ""
+    fi
+    libsufile="no"
+  fi
+fi
+print_config "libsufile" "$libsufile"
+
+##########################################
 # check for cc -march=native
 build_native="no"
 cat > $TMPC << EOF
@@ -3570,6 +3605,9 @@ if test "$libhipfile" = "yes" ; then
 fi
 if test "$libmufile" = "yes" ; then
   output_sym "CONFIG_LIBMUFILE"
+fi
+if test "$libsufile" = "yes" ; then
+  output_sym "CONFIG_LIBSUFILE"
 fi
 if test "$cuda13" = "yes" ; then
   output_sym "CONFIG_CUDA13"
