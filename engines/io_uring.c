@@ -929,6 +929,17 @@ static int fio_ioring_iomem_alloc(struct thread_data *td, size_t total_mem)
 		return 1;
 	}
 
+	/*
+	 * The dmabuf is at least this large. Do not allocate one that will be
+	 * refused, on a small machine that is enough to run out of memory.
+	 */
+	if (total_mem > FIO_URING_DMABUF_MAX_SIZE) {
+		log_err("fio: the IO buffers need a dmabuf of %llu bytes, the "
+			"limit is 4GiB. Lower iodepth or the block size.\n",
+			(unsigned long long) total_mem);
+		return 1;
+	}
+
 	ld->dmabuf = calloc(1, sizeof(*ld->dmabuf));
 	if (!ld->dmabuf) {
 		log_err("fio: failed to allocate dmabuf state\n");
