@@ -264,6 +264,7 @@ struct thread_data {
 
 	enum fio_ddir last_ddir_completed;
 	enum fio_ddir last_ddir_issued;
+	struct fio_file *last_file_issued;
 
 	int mmapfd;
 
