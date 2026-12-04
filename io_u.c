@@ -580,6 +580,7 @@ static int get_next_offset(struct thread_data *td, struct io_u *io_u,
 	struct fio_file *f = io_u->file;
 	enum fio_ddir ddir = io_u->ddir;
 	int rw_seq_hit = 0;
+	int ret;
 
 	assert(ddir_rw(ddir));
 
@@ -588,8 +589,9 @@ static int get_next_offset(struct thread_data *td, struct io_u *io_u,
 		td->ddir_seq_nr = td->o.ddir_seq_nr;
 	}
 
-	if (get_next_block(td, io_u, ddir, rw_seq_hit, is_random))
-		return 1;
+	ret = get_next_block(td, io_u, ddir, rw_seq_hit, is_random);
+	if (ret)
+		return ret;
 
 	if (io_u->offset >= f->io_size) {
 		dprint(FD_IO, "get_next_offset: offset %llu >= io_size %llu\n",
@@ -1104,6 +1106,7 @@ static int fill_io_u(struct thread_data *td, struct io_u *io_u)
 	bool is_random;
 	uint64_t offset;
 	enum io_u_action ret;
+	int offset_ret;
 
 	if (td_ioengine_flagged(td, FIO_NOIO))
 		goto out;
@@ -1133,9 +1136,10 @@ static int fill_io_u(struct thread_data *td, struct io_u *io_u)
 		 * No log, let the seq/rand engine retrieve the next buflen and
 		 * position.
 		 */
-		if (get_next_offset(td, io_u, &is_random)) {
+		offset_ret = get_next_offset(td, io_u, &is_random);
+		if (offset_ret) {
 			dprint(FD_IO, "io_u %p, failed getting offset\n", io_u);
-			return 1;
+			return offset_ret;
 		}
 
 		io_u->buflen = get_next_buflen(td, io_u, is_random);
