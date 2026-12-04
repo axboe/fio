@@ -170,3 +170,16 @@ jobs:
       run:  ${{matrix.shell}} ./ci/actions-smoke-test.sh
     - name: Full test
       run:  ${{matrix.shell}} ./ci/actions-full-test.sh
+
+  style:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout repo
+      uses: actions/checkout@v6
+      with:
+        fetch-depth: 0
+    - name: Install gitlint
+      run: pipx install 'gitlint-core[trusted-deps]==0.19.1'
+    - name: Style check
+      run: make style STYLE_FLAGS="--base ${{ github.event.pull_request.base.sha }}"
