@@ -324,7 +324,7 @@ out:
 		td->io_u_in_flight -= r;
 		io_u_mark_complete(td, r);
 	} else
-		td_verror(td, r, "get_events");
+		td_verror(td, -r, "get_events");
 
 	dprint(FD_IO, "getevents: %d\n", r);
 	return r;
