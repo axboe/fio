@@ -61,7 +61,7 @@ struct xnvme_fioe_data {
 	uint64_t nallocated;
 
 	struct iovec *iovec;
-	struct iovec *md_iovec;
+	uint8_t _pad[8];
 
 	struct xnvme_fioe_fwrap files[];
 };
@@ -132,7 +132,7 @@ static struct fio_option options[] = {
 		.lname = "xNVMe Backend",
 		.type = FIO_OPT_STR_STORE,
 		.off1 = offsetof(struct xnvme_fioe_options, xnvme_be),
-		.help = "Select xNVMe backend [spdk,linux,fbsd]",
+		.help = "Select xNVMe backend configuration, e.g. io_uring, spdk, libvfn, upcie",
 		.category = FIO_OPT_C_ENGINE,
 		.group = FIO_OPT_G_XNVME,
 	},
@@ -151,7 +151,7 @@ static struct fio_option options[] = {
 		.type = FIO_OPT_STR_STORE,
 		.off1 = offsetof(struct xnvme_fioe_options, xnvme_async),
 		.help = "Select xNVMe async. interface: "
-			"[emu,thrpool,io_uring,io_uring_cmd,libaio,posix,vfio,nil]",
+			"[emu,thrpool,io_uring,io_uring_cmd,libaio,posix,libvfn,upcie,nil]",
 		.category = FIO_OPT_C_ENGINE,
 		.group = FIO_OPT_G_XNVME,
 	},
@@ -287,7 +287,9 @@ static void cb_pool(struct xnvme_cmd_ctx *ctx, void *cb_arg)
 static struct xnvme_opts xnvme_opts_from_fioe(struct thread_data *td)
 {
 	struct xnvme_fioe_options *o = td->eo;
-	struct xnvme_opts opts = xnvme_opts_default();
+	struct xnvme_opts opts = { 0 };
+
+	xnvme_opts_set_defaults(&opts);
 
 	opts.nsid = o->xnvme_dev_nsid;
 	opts.subnqn = o->xnvme_dev_subnqn;
@@ -341,7 +343,6 @@ static void xnvme_fioe_cleanup(struct thread_data *td)
 
 	free(xd->iocq);
 	free(xd->iovec);
-	free(xd->md_iovec);
 	free(xd);
 	td->io_ops_data = NULL;
 }
@@ -520,17 +521,6 @@ static int xnvme_fioe_init(struct thread_data *td)
 		}
 	}
 
-	if (o->xnvme_iovec && o->md_per_io_size) {
-		xd->md_iovec = calloc(td->o.iodepth, sizeof(*xd->md_iovec));
-		if (!xd->md_iovec) {
-			free(xd->iocq);
-			free(xd->iovec);
-			free(xd);
-			log_err("ioeng->init(): !calloc(xd->md_iovec), err(%d)\n", errno);
-			return 1;
-		}
-	}
-
 	xd->prev = -1;
 	td->io_ops_data = xd;
 
@@ -538,7 +528,7 @@ static int xnvme_fioe_init(struct thread_data *td)
 	{
 		if (_dev_open(td, f)) {
 			/*
-			 * Note: We are not freeing xd, iocq, iovec and md_iovec.
+			 * Note: We are not freeing xd, iocq and iovec.
 			 * This will be done as part of cleanup routine.
 			 */
 			log_err("ioeng->init(): failed; _dev_open(%s)\n", f->file_name);
@@ -748,6 +738,8 @@ static enum fio_q_status xnvme_fioe_queue(struct thread_data *td, struct io_u *i
 	}
 
 	ctx = xnvme_queue_get_cmd_ctx(fwrap->queue);
+	if (!ctx)
+		return FIO_Q_BUSY;
 	ctx->async.cb_arg = io_u;
 
 	ctx->cmd.common.nsid = nsid;
@@ -835,14 +827,12 @@ static enum fio_q_status xnvme_fioe_queue(struct thread_data *td, struct io_u *i
 		xd->iovec[io_u->index].iov_base = io_u->xfer_buf;
 		xd->iovec[io_u->index].iov_len = io_u->xfer_buflen;
 		if (fwrap->md_nbytes && fwrap->lba_pow2) {
-			xd->md_iovec[io_u->index].iov_base = fio_req->md_buf;
-			xd->md_iovec[io_u->index].iov_len = fwrap->md_nbytes * (nlb + 1);
-			err = xnvme_cmd_passv(ctx, &xd->iovec[io_u->index], 1, io_u->xfer_buflen,
-					      &xd->md_iovec[io_u->index], 1,
-					      fwrap->md_nbytes * (nlb + 1));
+			err = xnvme_cmd_pass_iov(ctx, &xd->iovec[io_u->index], 1,
+						 io_u->xfer_buflen, fio_req->md_buf,
+						 fwrap->md_nbytes * (nlb + 1));
 		} else {
-			err = xnvme_cmd_passv(ctx, &xd->iovec[io_u->index], 1, io_u->xfer_buflen,
-					      NULL, 0, 0);
+			err = xnvme_cmd_pass_iov(ctx, &xd->iovec[io_u->index], 1,
+						 io_u->xfer_buflen, NULL, 0);
 		}
 	} else {
 		if (fwrap->md_nbytes && fwrap->lba_pow2)
@@ -1106,7 +1096,14 @@ static int xnvme_fioe_report_zones(struct thread_data *td, struct fio_file *f, u
 
 	/* Transform the zone-report */
 	for (uint32_t idx = 0; idx < rprt->nentries; ++idx) {
-		struct xnvme_spec_znd_descr *descr = XNVME_ZND_REPORT_DESCR(rprt, idx);
+		struct xnvme_spec_znd_descr *descr = NULL;
+
+		err = xnvme_znd_report_get_descr(rprt, idx, &descr, NULL);
+		if (err) {
+			log_err("ioeng->report_zones(%s): xnvme_znd_report_get_descr(), err(%d)\n",
+				f->file_name, err);
+			goto exit;
+		}
 
 		zbdz[idx].start = descr->zslba << ssw;
 		zbdz[idx].len = lbafe->zsze << ssw;
@@ -1217,7 +1214,9 @@ static int xnvme_fioe_reset_wp(struct thread_data *td, struct fio_file *f, uint6
 	dprint(FD_ZBD, "first: 0x%lx, last: 0x%lx\n", first, last);
 
 	for (uint64_t zslba = first; zslba < last; zslba += geo->nsect) {
-		struct xnvme_cmd_ctx ctx = xnvme_cmd_ctx_from_dev(dev);
+		struct xnvme_cmd_ctx ctx = { 0 };
+
+		xnvme_dev_get_cmd_ctx(dev, &ctx);
 
 		if (zslba >= (geo->nsect * geo->nzone)) {
 			log_err("ioeng->reset_wp(): out-of-bounds\n");
@@ -1229,7 +1228,8 @@ static int xnvme_fioe_reset_wp(struct thread_data *td, struct fio_file *f, uint6
 					  XNVME_SPEC_ZND_CMD_MGMT_SEND_RESET, 0x0, NULL);
 		if (err || xnvme_cmd_ctx_cpl_status(&ctx)) {
 			err = err ? err : -EIO;
-			log_err("ioeng->reset_wp(): err(%d), sc(%d)", err, ctx.cpl.status.sc);
+			log_err("ioeng->reset_wp(): err(%d), sc(%d)\n", err,
+				(int)xnvme_bits_get(ctx.cpl.status, XNVME_SPEC_CQE_STATUS_SC));
 			goto exit;
 		}
 	}
@@ -1252,7 +1252,7 @@ static int xnvme_fioe_fetch_ruhs(struct thread_data *td, struct fio_file *f,
 	struct xnvme_opts opts = xnvme_opts_from_fioe(td);
 	struct xnvme_dev *dev;
 	struct xnvme_spec_ruhs *ruhs;
-	struct xnvme_cmd_ctx ctx;
+	struct xnvme_cmd_ctx ctx = { 0 };
 	uint32_t ruhs_nbytes, nr_ruhs;
 	uint32_t nsid;
 	int err = 0, err_lock;
@@ -1285,14 +1285,15 @@ static int xnvme_fioe_fetch_ruhs(struct thread_data *td, struct fio_file *f,
 	}
 	memset(ruhs, 0, ruhs_nbytes);
 
-	ctx = xnvme_cmd_ctx_from_dev(dev);
+	xnvme_dev_get_cmd_ctx(dev, &ctx);
 	nsid = xnvme_dev_get_nsid(dev);
 
 	err = xnvme_nvm_mgmt_recv(&ctx, nsid, XNVME_SPEC_IO_MGMT_RECV_RUHS, 0, ruhs, ruhs_nbytes);
 
 	if (err || xnvme_cmd_ctx_cpl_status(&ctx)) {
 		err = err ? err : -EIO;
-		log_err("ioeng->fdp_ruhs(): err(%d), sc(%d)", err, ctx.cpl.status.sc);
+		log_err("ioeng->fdp_ruhs(): err(%d), sc(%d)\n", err,
+			(int)xnvme_bits_get(ctx.cpl.status, XNVME_SPEC_CQE_STATUS_SC));
 		goto free_buffer;
 	}
 
