@@ -682,9 +682,8 @@ static int xnvme_fioe_getevents(struct thread_data *td, unsigned int min, unsign
 					break;
 
 				default:
-					log_err("ioeng->getevents(): unhandled IO error\n");
-					assert(false);
-					return 0;
+					log_err("ioeng->getevents(): xnvme_queue_poke(), err(%d)\n", err);
+					return err;
 				}
 			}
 			if (xd->completed >= min) {
@@ -764,7 +763,6 @@ static enum fio_q_status xnvme_fioe_queue(struct thread_data *td, struct io_u *i
 		xnvme_queue_put_cmd_ctx(ctx->async.queue, ctx);
 
 		io_u->error = ENOSYS;
-		assert(false);
 		return FIO_Q_COMPLETED;
 	}
 
@@ -856,7 +854,6 @@ static enum fio_q_status xnvme_fioe_queue(struct thread_data *td, struct io_u *i
 		xnvme_queue_put_cmd_ctx(ctx->async.queue, ctx);
 
 		io_u->error = abs(err);
-		assert(false);
 		return FIO_Q_COMPLETED;
 	}
 }
