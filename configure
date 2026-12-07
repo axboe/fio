@@ -2829,7 +2829,7 @@ print_config "BSG uring command support" "$bsg_uring_cmd"
 ##########################################
 # Check if we have xnvme
 if test "$xnvme" != "no" ; then
-  if check_min_lib_version xnvme 0.7.4; then
+  if check_min_lib_version xnvme 0.8.0; then
     xnvme="yes"
     xnvme_cflags=$(pkg-config --cflags xnvme)
     xnvme_libs=$(pkg-config --libs xnvme)

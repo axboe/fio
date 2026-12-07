@@ -2416,8 +2416,9 @@ I/O engine
 		**xnvme**
 			I/O engine using the xNVMe C API, for NVMe devices. The xnvme engine provides
 			flexibility to access GNU/Linux Kernel NVMe driver via libaio, IOCTLs, io_uring,
-			the SPDK NVMe driver, or your own custom NVMe driver. The xnvme engine includes
-			engine specific options. (See https://xnvme.io).
+			the SPDK, libvfn or uPCIe user-space NVMe drivers, or your own custom NVMe
+			driver. Requires xNVMe v0.8.0 or later. The xnvme engine includes engine
+			specific options. (See https://xnvme.io).
 
 		**libblkio**
 			Use the libblkio library
@@ -3438,64 +3439,59 @@ with the caveat that when used on the command line, they must come after the
 
 	If set, stdout and stderr streams are redirected to files named from the job name. Default is true.
 
+.. option:: xnvme_be=str : [xnvme]
+
+	Select the xnvme backend configuration, which sets the async, sync,
+	admin and memory interfaces together. When not set, xnvme picks a
+	configuration matching the device. The configurations of Linux, named
+	after their async interface, by the filename they take:
+
+	**io_uring**, **libaio**, **thrpool**, **emu**, **posix**
+		An NVMe namespace through its block device, such as
+		/dev/nvme0n1.
+	**io_uring_cmd**
+		An NVMe namespace through its character device, such as
+		/dev/ng0n1, with io_uring passthru.
+	**io_uring_bdev**, **libaio_bdev**, **thrpool_bdev**, **emu_bdev**
+		Any other block device, such as /dev/sda, through the block
+		layer.
+	**io_uring_file**, **libaio_file**, **thrpool_file**, **emu_file**
+		A regular file, named by its path.
+	**upcie**, **spdk**, **libvfn**
+		An NVMe controller through a user-space NVMe driver, named by its
+		PCI address with the colons escaped, such as 0000\\:01\\:00.0,
+		and the namespace by :option:`xnvme_dev_nsid`. **spdk** also
+		takes an NVMe over Fabrics target, such as 10.0.0.1\\:4420.
+		**libvfn** needs a libvfn newer than v5.1.0 when the kernel
+		provides VFIO device files (CONFIG_VFIO_DEVICE_CDEV).
+	**ramdisk_thrpool**, **ramdisk_emu**
+		A device in memory, named by its size, such as 1GB.
+
+	Instead of a configuration, :option:`xnvme_async`, :option:`xnvme_sync`
+	and :option:`xnvme_admin` can narrow the choice, alone or with a
+	platform name, such as **linux**. See
+	https://xnvme.io/background/backends/ for the configurations of
+	FreeBSD, macOS and Windows, and the interfaces of each.
+
 .. option:: xnvme_async=str : [xnvme]
 
-	Select the xnvme async command interface. This can take these values.
-
-	**emu**
-		This is default and use to emulate asynchronous I/O by using a
-		single thread to create a queue pair on top of a synchronous
-		I/O interface using the NVMe driver IOCTL.
-	**thrpool**
-		Emulate an asynchronous I/O interface with a pool of userspace
-		threads on top of a synchronous I/O interface using the NVMe
-		driver IOCTL. By default four threads are used.
-	**io_uring**
-		Linux native asynchronous I/O interface which supports both
-		direct and buffered I/O.
-	**io_uring_cmd**
-		Fast Linux native asynchronous I/O interface for NVMe pass
-		through commands. This only works with NVMe character device
-		(/dev/ngXnY).
-	**libaio**
-		Use Linux aio for Asynchronous I/O.
-	**posix**
-		Use the posix asynchronous I/O interface to perform one or
-		more I/O operations asynchronously.
-	**vfio**
-		Use the user-space VFIO-based backend, implemented using
-		libvfn instead of SPDK.
-	**nil**
-		Do not transfer any data; just pretend to. This is mainly used
-		for introspective performance evaluation.
+	Select the xnvme async command interface. Rarely needed, see
+	:option:`xnvme_be`.
 
 .. option:: xnvme_sync=str : [xnvme]
 
-	Select the xnvme synchronous command interface. This can take these values.
-
-	**nvme**
-		This is default and uses Linux NVMe Driver ioctl() for
-		synchronous I/O.
-	**psync**
-		This supports regular as well as vectored pread() and pwrite()
-		commands.
-	**block**
-		This is the same as psync except that it also supports zone
-		management commands using Linux block layer IOCTLs.
+	Select the xnvme synchronous command interface. Rarely needed, see
+	:option:`xnvme_be`.
 
 .. option:: xnvme_admin=str : [xnvme]
 
-	Select the xnvme admin command interface. This can take these values.
-
-	**nvme**
-		This is default and uses linux NVMe Driver ioctl() for admin
-		commands.
-	**block**
-		Use Linux Block Layer ioctl() and sysfs for admin commands.
+	Select the xnvme admin command interface. Rarely needed, see
+	:option:`xnvme_be`.
 
 .. option:: xnvme_dev_nsid=int : [xnvme]
 
-	xnvme namespace identifier for userspace NVMe driver, SPDK or vfio.
+	xnvme namespace identifier for userspace NVMe driver, SPDK, libvfn or
+	uPCIe.
 
 .. option:: xnvme_dev_subnqn=str : [xnvme]
 
@@ -3504,20 +3500,10 @@ with the caveat that when used on the command line, they must come after the
 
 .. option:: xnvme_mem=str : [xnvme]
 
-	Select the xnvme memory backend. This can take these values.
-
-	**posix**
-		This is the default posix memory backend for linux NVMe driver.
-	**hugepage**
-		Use hugepages, instead of existing posix memory backend. The
-		memory backend uses hugetlbfs. This require users to allocate
-		hugepages, mount hugetlbfs and set an environment variable for
-		XNVME_HUGETLB_PATH.
-	**spdk**
-		Uses SPDK's memory allocator.
-	**vfio**
-		Uses libvfn's memory allocator. This also specifies the use
-		of libvfn backend instead of SPDK.
+	Select the xnvme memory backend. :option:`xnvme_be` sets it;
+	**hugepage** uses reserved hugepages instead, where the configuration
+	allows it. See https://xnvme.io/background/backends/ for the other
+	values.
 
 .. option:: xnvme_iovec=int : [xnvme]
 

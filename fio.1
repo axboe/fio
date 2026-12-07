@@ -2204,8 +2204,9 @@ Execute 3rd party tools. Could be used to perform monitoring during jobs runtime
 .B xnvme
 I/O engine using the xNVMe C API, for NVMe devices. The xnvme engine provides
 flexibility to access GNU/Linux Kernel NVMe driver via libaio, IOCTLs, io_uring,
-the SPDK NVMe driver, or your own custom NVMe driver. The xnvme engine includes
-engine specific options. (See \fIhttps://xnvme.io/\fR).
+the SPDK, libvfn or uPCIe user-space NVMe drivers, or your own custom NVMe
+driver. Requires xNVMe v0.8.0 or later. The xnvme engine includes engine
+specific options. (See \fIhttps://xnvme.io/\fR).
 .TP
 .B libblkio
 Use the libblkio library (\fIhttps://gitlab.com/libblkio/libblkio\fR). The
@@ -3189,100 +3190,65 @@ Defines the time between the SIGTERM and SIGKILL signals. Default is 1 second.
 .BI (exec)std_redirect\fR=\fPbool
 If set, stdout and stderr streams are redirected to files named from the job name. Default is true.
 .TP
+.BI (xnvme)xnvme_be\fR=\fPstr
+Select the xnvme backend configuration, which sets the async, sync, admin and
+memory interfaces together. When not set, xnvme picks a configuration matching
+the device. The configurations of Linux, named after their async interface, by
+the filename they take:
+.RS
+.RS
+.TP
+.B io_uring\fR, \fBlibaio\fR, \fBthrpool\fR, \fBemu\fR, \fBposix
+An NVMe namespace through its block device, such as /dev/nvme0n1.
+.TP
+.B io_uring_cmd
+An NVMe namespace through its character device, such as /dev/ng0n1, with
+io_uring passthru.
+.TP
+.B io_uring_bdev\fR, \fBlibaio_bdev\fR, \fBthrpool_bdev\fR, \fBemu_bdev
+Any other block device, such as /dev/sda, through the block layer.
+.TP
+.B io_uring_file\fR, \fBlibaio_file\fR, \fBthrpool_file\fR, \fBemu_file
+A regular file, named by its path.
+.TP
+.B upcie\fR, \fBspdk\fR, \fBlibvfn
+An NVMe controller through a user-space NVMe driver, named by its PCI address
+with the colons escaped, such as 0000\e:01\e:00.0, and the namespace by
+\fBxnvme_dev_nsid\fR. \fBspdk\fR also takes an NVMe over Fabrics target, such
+as 10.0.0.1\e:4420. \fBlibvfn\fR needs a libvfn newer than v5.1.0 when the
+kernel provides VFIO device files (CONFIG_VFIO_DEVICE_CDEV).
+.TP
+.B ramdisk_thrpool\fR, \fBramdisk_emu
+A device in memory, named by its size, such as 1GB.
+.RE
+.RE
+.P
+Instead of a configuration, \fBxnvme_async\fR, \fBxnvme_sync\fR and
+\fBxnvme_admin\fR can narrow the choice, alone or with a platform name, such as
+\fBlinux\fR. See \fIhttps://xnvme.io/background/backends/\fR for the
+configurations of FreeBSD, macOS and Windows, and the interfaces of each.
+.TP
 .BI (xnvme)xnvme_async\fR=\fPstr
-Select the xnvme async command interface. This can take these values.
-.RS
-.RS
-.TP
-.B emu
-This is default and use to emulate asynchronous I/O by using a single thread to
-create a queue pair on top of a synchronous I/O interface using the NVMe driver
-IOCTL.
-.TP
-.BI thrpool
-Emulate an asynchronous I/O interface with a pool of userspace threads on top
-of a synchronous I/O interface using the NVMe driver IOCTL. By default four
-threads are used.
-.TP
-.BI io_uring
-Linux native asynchronous I/O interface which supports both direct and buffered
-I/O.
-.TP
-.BI libaio
-Use Linux aio for Asynchronous I/O
-.TP
-.BI posix
-Use the posix asynchronous I/O interface to perform one or more I/O operations
-asynchronously.
-.TP
-.BI vfio
-Use the user-space VFIO-based backend, implemented using libvfn instead of
-SPDK.
-.TP
-.BI nil
-Do not transfer any data; just pretend to. This is mainly used for
-introspective performance evaluation.
-.RE
-.RE
+Select the xnvme async command interface. Rarely needed, see \fBxnvme_be\fR.
 .TP
 .BI (xnvme)xnvme_sync\fR=\fPstr
-Select the xnvme synchronous command interface. This can take these values.
-.RS
-.RS
-.TP
-.B nvme
-This is default and uses Linux NVMe Driver ioctl() for synchronous I/O.
-.TP
-.BI psync
-This supports regular as well as vectored pread() and pwrite() commands.
-.TP
-.BI block
-This is the same as psync except that it also supports zone management
-commands using Linux block layer IOCTLs.
-.RE
-.RE
+Select the xnvme synchronous command interface. Rarely needed, see
+\fBxnvme_be\fR.
 .TP
 .BI (xnvme)xnvme_admin\fR=\fPstr
-Select the xnvme admin command interface. This can take these values.
-.RS
-.RS
-.TP
-.B nvme
-This is default and uses Linux NVMe Driver ioctl() for admin commands.
-.TP
-.BI block
-Use Linux Block Layer ioctl() and sysfs for admin commands.
-.RE
-.RE
+Select the xnvme admin command interface. Rarely needed, see \fBxnvme_be\fR.
 .TP
 .BI (xnvme)xnvme_dev_nsid\fR=\fPint
-xnvme namespace identifier for userspace NVMe driver SPDK or vfio.
+xnvme namespace identifier for userspace NVMe driver SPDK, libvfn or uPCIe.
 .TP
 .BI (xnvme)xnvme_dev_subnqn\fR=\fPstr
 Sets the subsystem NQN for fabrics. This is for xNVMe to utilize a fabrics
 target with multiple systems.
 .TP
 .BI (xnvme)xnvme_mem\fR=\fPstr
-Select the xnvme memory backend. This can take these values.
-.RS
-.RS
-.TP
-.B posix
-This is the default posix memory backend for linux NVMe driver.
-.TP
-.BI hugepage
-Use hugepages, instead of existing posix memory backend. The memory backend
-uses hugetlbfs. This require users to allocate hugepages, mount hugetlbfs and
-set an environment variable for XNVME_HUGETLB_PATH.
-.TP
-.BI spdk
-Uses SPDK's memory allocator.
-.TP
-.BI vfio
-Uses libvfn's memory allocator. This also specifies the use of libvfn backend
-instead of SPDK.
-.RE
-.RE
+Select the xnvme memory backend. \fBxnvme_be\fR sets it; \fBhugepage\fR uses
+reserved hugepages instead, where the configuration allows it. See
+\fIhttps://xnvme.io/background/backends/\fR for the other values.
 .TP
 .BI (xnvme)xnvme_iovec
 If this option is set, xnvme will use vectored read/write commands.
