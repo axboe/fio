@@ -44,6 +44,50 @@ reason, either one of these is safe to use as a backup:
 	https://github.com/axboe/fio.git
 
 
+Style checks
+------------
+
+Before sending a patch, check your changes for style issues.
+This does not build fio and needs only Python 3 and Git::
+
+	$ make style
+	$ make style STYLE_FLAGS="--staged"
+	$ make style STYLE_FLAGS="--base HEAD~3"
+
+By default, commits and uncommitted changes to tracked files are compared
+with the merge-base of ``HEAD`` and ``origin/master``. Use ``--staged`` to
+check only the index, or ``--base <commit>`` to compare with another commit.
+
+Only ``.c`` and ``.h`` files are checked for whitespace. ``make style`` runs
+``git diff --check`` to report whitespace errors and conflict markers on
+changed lines. ``.gitattributes`` requires tab indentation with a tab width
+of eight columns.
+
+When installed, ``gitlint`` also checks commit messages in ``<base>..HEAD``,
+and the ``--staged`` option affects only whitespace checks. The ``.gitlint``
+configuration limits titles to 72 characters, requires an empty second line,
+limits body lines to 74 characters and requires a ``Signed-off-by`` trailer.
+Titles starting with ``Revert "`` or ``Reapply "`` are exempt from the title
+length limit only.
+
+Body lines in commit messages are ignored if they contain HTTP or HTTPS URLs
+or start with whitespace, quote markers, shell prompts, ``Fixes:`` trailers
+or compiler locations. Coverity location headers are also ignored, as are
+numbered source lines whose number is followed by at least two spaces or a
+tab.
+
+Missing ``gitlint`` is reported as a skip. Use ``--no-gitlint`` to
+disable commit-message checks::
+
+	$ make style STYLE_FLAGS="--no-gitlint"
+
+The summary reports ``PASS`` or ``FAIL`` for whitespace checks and ``PASS`` or
+``FAIL`` or ``SKIP`` for gitlint.
+``python3 tools/check_style.py`` returns the exit status 0 = pass, 1 =
+whitespace or commit-message violations, 2 = tool or Git error.
+``make style`` returns 0 on success and 2 on any failure as GNU Make does
+for a failure.
+
 Mailing list
 ------------
 

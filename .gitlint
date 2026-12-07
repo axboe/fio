@@ -1,0 +1,18 @@
+[general]
+contrib = contrib-body-requires-signed-off-by
+ignore = title-trailing-punctuation,title-must-not-contain-word,title-min-length,body-min-length
+ignore-revert-commits = false
+regex-style-search = true
+
+[title-max-length]
+line-length = 72
+
+[body-max-line-length]
+line-length = 74
+
+[ignore-body-lines]
+regex = https?://|^\s|^[>$#]|^Fixes: |^[\w./-]+:\d+:|^[\w./-]+:[ \t]+\d+[ \t]+in[ \t]+\w+\(\)|^\d+(?: {2,}|\t)
+
+[ignore-by-title]
+regex = ^(Revert|Reapply) "
+ignore = title-max-length
