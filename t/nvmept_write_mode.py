@@ -54,7 +54,9 @@ class WriteModeTest(FioJobCmdTest):
                     'iodepth', 'iodepth_batch', 'iodepth_batch_complete',
                     'size', 'rate', 'bs', 'bssplit', 'bsrange', 'randrepeat',
                     'buffer_pattern', 'verify_pattern', 'verify', 'offset',
-                    'filesize', 'write_mode', 'debug', 'deac', ]:
+                    'filesize', 'write_mode', 'debug', 'deac', 'do_verify',
+                    'verify_only', 'verify_state_save', 'verify_state_load',
+                    'aux-path', ]:
             if opt in self.fio_opts:
                 option = f"--{opt}={self.fio_opts[opt]}"
                 fio_args.append(option)
@@ -584,6 +586,117 @@ TEST_LIST = [
             },
         "test_class": WriteModeVerify,
     },
+    #
+    # Offline verify: each pair writes the device and saves the verify state,
+    # then verifies it in a separate fio run with verify_only=1. The blocks
+    # the verify run expects come from replaying the writes in a dry run, so
+    # this checks that the replayed writes are marked the same way as the
+    # real ones. The second test of each pair depends on the first.
+    #
+    {
+        "test_id": 90,
+        "fio_opts": {
+            "rw": 'write',
+            "filesize": TEST_SIZE,
+            "write_mode": "zeroes",
+            "deac": 1,
+            "verify": "crc32c",
+            "do_verify": 0,
+            "verify_state_save": 1,
+            },
+        "test_class": WriteModeTest,
+    },
+    {
+        "test_id": 91,
+        "fio_opts": {
+            "rw": 'write',
+            "filesize": TEST_SIZE,
+            "write_mode": "zeroes",
+            "deac": 1,
+            "verify": "crc32c",
+            "verify_only": 1,
+            "verify_state_load": 1,
+            "debug": "io,verify",
+            },
+        "test_class": WriteModeVerify,
+    },
+    {
+        "test_id": 92,
+        "fio_opts": {
+            "rw": 'write',
+            "filesize": TEST_SIZE,
+            "write_mode": "zeroes",
+            "verify": "crc32c",
+            "do_verify": 0,
+            "verify_state_save": 1,
+            },
+        "test_class": WriteModeTest,
+    },
+    {
+        "test_id": 93,
+        "fio_opts": {
+            "rw": 'write',
+            "filesize": TEST_SIZE,
+            "write_mode": "zeroes",
+            "verify": "crc32c",
+            "verify_only": 1,
+            "verify_state_load": 1,
+            "debug": "io,verify",
+            },
+        "test_class": WriteModeVerify,
+    },
+    {
+        "test_id": 94,
+        "fio_opts": {
+            "rw": 'write',
+            "filesize": TEST_SIZE,
+            "write_mode": "uncor",
+            "verify": "crc32c",
+            "do_verify": 0,
+            "verify_state_save": 1,
+            },
+        "test_class": WriteModeTest,
+    },
+    {
+        "test_id": 95,
+        "fio_opts": {
+            "rw": 'write',
+            "filesize": TEST_SIZE,
+            "write_mode": "uncor",
+            "verify": "crc32c",
+            "verify_only": 1,
+            "verify_state_load": 1,
+            "debug": "io,verify",
+            },
+        "test_class": WriteModeVerify,
+    },
+    {
+        # The dry run in the verify run picks the same opcodes as the
+        # write run, since both seed the write mode split the same way
+        "test_id": 96,
+        "fio_opts": {
+            "rw": 'write',
+            "filesize": TEST_SIZE,
+            "write_mode": "write/50:zeroes/50",
+            "verify": "crc32c",
+            "do_verify": 0,
+            "verify_state_save": 1,
+            },
+        "test_class": WriteModeTest,
+    },
+    {
+        "test_id": 97,
+        "fio_opts": {
+            "rw": 'write',
+            "filesize": TEST_SIZE,
+            "write_mode": "write/50:zeroes/50",
+            "verify": "crc32c",
+            "verify_only": 1,
+            "verify_state_load": 1,
+            "debug": "io,verify",
+            },
+        "test_class": WriteModeVerify,
+    },
 ]
 
 def parse_args():
@@ -627,6 +740,11 @@ def main():
 
     for test in TEST_LIST:
         test['fio_opts']['filename'] = args.dut
+        # Each test runs in its own directory, so keep the verify state of
+        # the offline verify tests where both runs of a pair can find it
+        if 'verify_state_save' in test['fio_opts'] or \
+                'verify_state_load' in test['fio_opts']:
+            test['fio_opts']['aux-path'] = os.path.abspath(artifact_root)
 
     test_env = {
         'fio_path': fio_path,
