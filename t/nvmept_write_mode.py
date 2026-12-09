@@ -99,11 +99,49 @@ class WriteModeSplit(WriteModeTest):
     """
     Make sure that the expected fraction of write, write uncorrectable, write
     zeroes, and verify commands are actually submitted.
+
+    count_write_opcodes() also handles jobs with a single write opcode (e.g.,
+    write_mode=zeroes) so that WriteModeVerify can check them too. The
+    fraction check only applies to write mode splits.
+
+    Jobs must be run with --debug=io.
     """
 
     def __init__(self, fio_path, success, testnum, artifact_root, fio_opts, basename=None):
         super().__init__(fio_path, success, testnum, artifact_root, fio_opts, basename)
         self.actual = None
+
+    def count_write_opcodes(self):
+        """
+        Count the writes issued with each opcode into self.actual.
+
+        Only write mode splits log the opcode chosen for each write. With a
+        single write opcode, every completed write used that opcode.
+        """
+
+        wm = self.fio_opts['write_mode']
+        single = ':' not in wm
+
+        self.actual = {'write': 0, 'uncor': 0, 'verify': 0, 'zeroes': 0}
+        with open(self.filenames['output'], 'r') as file:
+            for line in file:
+                if single:
+                    if "complete: io_u" in line and ",ddir=1," in line:
+                        self.actual[wm] += 1
+                elif "op selected" in line:
+                    op = int(line.split(" op selected ")[1])
+                    if op == nvme_cmd_write:
+                        self.actual['write'] += 1
+                    elif op == nvme_cmd_write_uncor:
+                        self.actual['uncor'] += 1
+                    elif op == nvme_cmd_write_zeroes:
+                        self.actual['zeroes'] += 1
+                    elif op == nvme_cmd_verify:
+                        self.actual['verify'] += 1
+                    else:
+                        raise ValueError(f"Unknown opcode {op}")
+
+        logging.debug(self.actual)
 
     def check_result(self):
 
@@ -112,8 +150,18 @@ class WriteModeSplit(WriteModeTest):
         if not self.passed:
             return
 
-        split = {'write': 0, 'uncor': 0, 'verify': 0, 'zeroes': 0}
+        self.count_write_opcodes()
+        if sum(self.actual.values()) == 0:
+            self.passed = False
+            self.failure_reason += \
+                    "No write/uncor/zeroes/verify commands detected"
+            return
+
         wm = self.fio_opts['write_mode']
+        if ':' not in wm:
+            return
+
+        split = {'write': 0, 'uncor': 0, 'verify': 0, 'zeroes': 0}
         for s in wm.split(':'):
             sp = s.split('/')
             split[sp[0]] = sp[1]
@@ -136,30 +184,7 @@ class WriteModeSplit(WriteModeTest):
 
         logging.debug(split)
 
-        self.actual = {'write': 0, 'uncor': 0, 'verify': 0, 'zeroes': 0}
-        with open(self.filenames['output'], 'r') as file:
-            for line in file:
-                if "op selected" in line:
-                    op = int(line.split(" op selected ")[1])
-                    if op == nvme_cmd_write:
-                        self.actual['write'] += 1
-                    elif op == nvme_cmd_write_uncor:
-                        self.actual['uncor'] += 1
-                    elif op == nvme_cmd_write_zeroes:
-                        self.actual['zeroes'] += 1
-                    elif op == nvme_cmd_verify:
-                        self.actual['verify'] += 1
-                    else:
-                        raise ValueError(f"Unknown opcode {op}")
-
-        logging.debug(self.actual)
         total = sum(self.actual.values())
-        if total == 0:
-            self.passed = False
-            self.failure_reason += \
-                    "No write/uncor/zeroes/verify commands detected"
-            return
-
         for key, value in self.actual.items():
             expected = int(split[key] / 100 * total)
             logging.debug("mode %s: expected %d, actual %d", key, expected, value)
@@ -183,6 +208,8 @@ class WriteModeVerify(WriteModeSplit):
     This only checks that the number of write zeroes commands matches the
     number of write zero verify debug messages and that the number of write
     uncorrectable commands matches the number of uncorrectable verify debug
+    messages. With deac=1, write zeroes commands are verified as trimmed
+    blocks instead, so they must match the trimmed block verify debug
     messages.
 
     No checking is done to make sure that the offsets where write zeroes
@@ -201,20 +228,27 @@ class WriteModeVerify(WriteModeSplit):
         if not self.passed:
             return
 
-        verify = {'uncor': 0, 'zeroes': 0}
+        verify = {'uncor': 0, 'zeroes': 0, 'trimmed': 0}
         with open(self.filenames['output'], 'r') as file:
             for line in file:
                 if "errored io_u" in line:
                     verify['uncor'] += 1
                 elif "verifying write zeroes" in line:
                     verify['zeroes'] += 1
+                elif "verifying trimmed block" in line:
+                    verify['trimmed'] += 1
 
         logging.debug("verify: %s", str(verify))
-        for cmd in ['zeroes', 'uncor']:
-            if verify[cmd] != self.actual[cmd]:
+        expected = {'uncor': self.actual['uncor'], 'zeroes': self.actual['zeroes'],
+                    'trimmed': 0}
+        if str(self.fio_opts.get('deac', 0)) == '1':
+            expected['trimmed'] = expected['zeroes']
+            expected['zeroes'] = 0
+        for cmd, count in expected.items():
+            if verify[cmd] != count:
                 self.passed = False
                 self.failure_reason += \
-                    f"{cmd}: writes {self.actual[cmd]} and verifies {verify[cmd]} do not match; "
+                    f"{cmd}: expected {count} verifies, found {verify[cmd]}; "
 
 
 TEST_SIZE = "16M"
@@ -524,9 +558,9 @@ TEST_LIST = [
             "write_mode": "zeroes",
             "deac": 1,
             "verify": "crc32c",
-            "output-format": "json",
+            "debug": "io,verify",
             },
-        "test_class": WriteModeTest,
+        "test_class": WriteModeVerify,
     },
     {
         "test_id": 81,
@@ -535,21 +569,20 @@ TEST_LIST = [
             "filesize": TEST_SIZE,
             "write_mode": "zeroes",
             "verify": "crc32c",
-            "output-format": "json",
+            "debug": "io,verify",
             },
-        "test_class": WriteModeTest,
+        "test_class": WriteModeVerify,
     },
     {
-        # reads of uncorrectable blocks fail by design and account no
-        # bytes, so skip the json data direction checking here
         "test_id": 82,
         "fio_opts": {
             "rw": 'write',
             "filesize": TEST_SIZE,
             "write_mode": "uncor",
             "verify": "crc32c",
+            "debug": "io,verify",
             },
-        "test_class": WriteModeTest,
+        "test_class": WriteModeVerify,
     },
 ]
 
