@@ -921,6 +921,7 @@ static int verify_trimmed_io_u(struct thread_data *td, struct io_u *io_u)
 	if (!td->o.trim_zero)
 		return 0;
 
+	dprint(FD_VERIFY, "verifying trimmed block\n");
 	return verify_zero(td, io_u);
 }
 
