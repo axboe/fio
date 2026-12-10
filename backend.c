@@ -117,9 +117,75 @@ void sig_show_status(int sig)
 	show_running_run_stats();
 }
 
+/*
+ * Pause support: SIGTSTP stops fio like SIGSTOP, but the time spent stopped
+ * is not counted against runtime. While a pause is being accounted for,
+ * runtime_exceeded() reports false so a job cannot end in that window.
+ */
+static volatile sig_atomic_t fio_pause_active;
+
+#ifdef SIGTSTP
+/* The job this process runs when jobs are processes (thread=0); NULL otherwise. */
+static struct thread_data *fio_proc_td;
+
+static void timespec_add_ns(struct timespec *ts, uint64_t ns)
+{
+	uint64_t nsec = (uint64_t) ts->tv_nsec + ns;
+
+	ts->tv_sec += nsec / 1000000000ULL;
+	ts->tv_nsec = nsec % 1000000000ULL;
+}
+
+static void shift_td_clock(struct thread_data *td, uint64_t ns)
+{
+	timespec_add_ns(&td->epoch, ns);
+	timespec_add_ns(&td->start, ns);
+	timespec_add_ns(&td->bw_sample_time, ns);
+	timespec_add_ns(&td->iops_sample_time, ns);
+	timespec_add_ns(&td->ss.prev_time, ns);
+	timespec_add_ns(&td->last_thinktime, ns);
+	for (int ddir = 0; ddir < DDIR_RWDIR_CNT; ddir++)
+		timespec_add_ns(&td->last_rate_check_time[ddir], ns);
+}
+
+static void sig_tstp(int sig)
+{
+	struct timespec before, after;
+	uint64_t ns;
+	int saved_errno = errno;
+
+	fio_pause_active = 1;
+	clock_gettime(CLOCK_MONOTONIC, &before);
+	raise(SIGSTOP);
+	clock_gettime(CLOCK_MONOTONIC, &after);
+
+	ns = (uint64_t) (after.tv_sec - before.tv_sec) * 1000000000ULL +
+		after.tv_nsec - before.tv_nsec;
+
+	if (fio_proc_td)
+		shift_td_clock(fio_proc_td, ns);
+	else {
+		for_each_td(td) {
+			if (td->o.use_thread)
+				shift_td_clock(td, ns);
+		} end_for_each();
+	}
+
+	fio_pause_active = 0;
+	errno = saved_errno;
+}
+#endif
+
 static void set_sig_handlers(void)
 {
 	struct sigaction act;
+
+#ifdef SIGTSTP
+	memset(&act, 0, sizeof(act));
+	act.sa_handler = sig_tstp;
+	act.sa_flags = SA_RESTART;
+	sigaction(SIGTSTP, &act, NULL);
+#endif
 
 	memset(&act, 0, sizeof(act));
 	act.sa_handler = sig_int;
@@ -338,6 +404,8 @@ static inline void update_ts_cache(struct thread_data *td)
 
 static inline bool runtime_exceeded(struct thread_data *td, struct timespec *t)
 {
+	if (fio_pause_active)
+		return false;
 	if (in_ramp_period(td))
 		return false;
 	if (!td->o.timeout)
@@ -1978,6 +2046,9 @@ static void *thread_main(void *data)
 	if (!o->use_thread) {
 		setsid();
 		td->pid = getpid();
+#ifdef SIGTSTP
+		fio_proc_td = td;
+#endif
 	} else
 		td->pid = gettid();
 
