@@ -825,18 +825,11 @@ static enum fio_ddir rate_ddir(struct thread_data *td, enum fio_ddir ddir)
 }
 
 /*
- * Return the data direction for the next io_u. If the job is a
- * mixed read/write workload, check the rwmix cycle and switch if
- * necessary.
+ * Return the sync data direction if it's time to fsync/fdatasync/
+ * sync_file_range, DDIR_INVAL otherwise.
  */
-static enum fio_ddir get_rw_ddir(struct thread_data *td)
+static enum fio_ddir get_sync_ddir(struct thread_data *td)
 {
-	enum fio_ddir ddir;
-
-	/*
-	 * See if it's time to fsync/fdatasync/sync_file_range first,
-	 * and if not then move on to check regular I/Os.
-	 */
 	if (should_fsync(td) && td->last_ddir_issued == DDIR_WRITE) {
 		if (td->o.fsync_blocks && td->io_issues[DDIR_WRITE] &&
 		    !(td->io_issues[DDIR_WRITE] % td->o.fsync_blocks))
@@ -850,6 +843,26 @@ static enum fio_ddir get_rw_ddir(struct thread_data *td)
 		    !(td->io_issues[DDIR_WRITE] % td->sync_file_range_nr))
 			return DDIR_SYNC_FILE_RANGE;
 	}
+
+	return DDIR_INVAL;
+}
+
+/*
+ * Return the data direction for the next io_u. If the job is a
+ * mixed read/write workload, check the rwmix cycle and switch if
+ * necessary.
+ */
+static enum fio_ddir get_rw_ddir(struct thread_data *td)
+{
+	enum fio_ddir ddir;
+
+	/*
+	 * See if it's time to fsync/fdatasync/sync_file_range first,
+	 * and if not then move on to check regular I/Os.
+	 */
+	ddir = get_sync_ddir(td);
+	if (ddir != DDIR_INVAL)
+		return ddir;
 
 	if (td_rw(td)) {
 		/*
@@ -1564,12 +1577,31 @@ static struct fio_file *get_next_file(struct thread_data *td)
 	return __get_next_file(td);
 }
 
+/*
+ * A sync is for the writes issued before it, so it must go to the file
+ * the last write went to. Return that file if a sync is due, so the sync
+ * neither lands on another file nor takes the next file's turn.
+ */
+static struct fio_file *get_sync_file(struct thread_data *td)
+{
+	struct fio_file *f = td->last_file_issued;
+
+	if (!f || !fio_file_open(f) || fio_file_closing(f))
+		return NULL;
+	if (get_sync_ddir(td) == DDIR_INVAL)
+		return NULL;
+
+	return f;
+}
+
 static long set_io_u_file(struct thread_data *td, struct io_u *io_u)
 {
 	struct fio_file *f;
 
 	do {
-		f = get_next_file(td);
+		f = get_sync_file(td);
+		if (!f)
+			f = get_next_file(td);
 		if (IS_ERR_OR_NULL(f))
 			return PTR_ERR(f);
 
