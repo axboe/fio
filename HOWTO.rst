@@ -2400,6 +2400,14 @@ I/O engine
 
 			.. _Moore Threads developer portal: https://developer.mthreads.com/
 
+		**libsufile**
+			I/O engine supporting libsufile synchronous access to biren-fs and a
+			GPUDirect Storage-supported filesystem. This engine performs
+			I/O without transferring buffers between user-space and the kernel,
+			unless :option:`verify` is set or :option:`supa_io` is `posix`.
+			Do not set :option:`iomem`. This ioengine defines engine specific
+			options.
+
 		**dfs**
 			I/O engine supporting asynchronous read and write operations to the
 			DAOS File System (DFS) via libdfs.
@@ -3341,11 +3349,11 @@ with the caveat that when used on the command line, they must come after the
 	nbd+unix:///?socket=/tmp/socket
 	nbds://tlshost/exportname
 
-.. option:: gpu_dev_ids=str : [libcufile,libhipfile,libmufile]
+.. option:: gpu_dev_ids=str : [libcufile,libhipfile,libmufile,libsufile]
 
 	Specify the GPU IDs to use. This is a colon-separated list of int.
 	GPUs are assigned to workers roundrobin. Default is 0.
-	libcufile, libhipfile, and libmufile share this option.
+	libcufile, libhipfile, libmufile and libsufile share this option.
 
 .. option:: gpu_peer_access=str : [libcufile]
 
@@ -3411,6 +3419,23 @@ with the caveat that when used on the command line, they must come after the
 		between RAM and GPU. A GPU-to-RAM copy is performed before writes;
 		a RAM-to-GPU copy is performed after reads. :option:`verify` does
 		not change these control-path copies.
+
+.. option:: supa_io=str : [libsufile]
+
+	Specify the type of I/O to use with SUPA. Default is **sufile**.
+
+	**sufile**
+		Use libsufile and biren-fs. This option performs I/O directly
+		between a GPUDirect Storage filesystem and GPU buffers,
+		avoiding use of a bounce buffer. If :option:`verify` is set,
+		supaMemcpy is used to copy verificaton data between RAM and GPU.
+		Verification data is copied from RAM to GPU before a write
+		and from GPU to RAM after a read. :option:`direct` must be 1.
+	**posix**
+		Use POSIX to perform I/O with a RAM buffer, and use supaMemcpy
+		to transfer data between RAM and the GPUs. Data is copied from
+		GPU to RAM before a write and copied from RAM to GPU after a
+		read. :option:`verify` does not affect use of supaMemcpy.
 
 .. option:: nfs_url=str : [nfs]
 
