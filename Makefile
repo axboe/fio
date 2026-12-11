@@ -132,6 +132,9 @@ ifdef CONFIG_LIBMUFILE
   SOURCE += engines/libmufile.c
   SHARED_GPUACCEL_SOURCE = 1
 endif
+ifdef CONFIG_ROCM_DMABUF
+  SOURCE += engines/dmabuf_rocm.c
+endif
 ifdef SHARED_GPUACCEL_SOURCE
   SOURCE += engines/gpuaccel.c
 endif
