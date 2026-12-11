@@ -997,6 +997,20 @@ void requeue_io_u(struct thread_data *td, struct io_u **io_u)
 	*io_u = NULL;
 }
 
+bool io_u_short_pending(struct thread_data *td)
+{
+	const bool needs_lock = td_async_processing(td);
+	bool pending;
+
+	if (needs_lock)
+		__td_io_u_lock(td);
+	pending = io_u_has_short(&td->io_u_requeues);
+	if (needs_lock)
+		__td_io_u_unlock(td);
+
+	return pending;
+}
+
 static void setup_strided_zone_mode(struct thread_data *td, struct io_u *io_u)
 {
 	struct fio_file *f = io_u->file;
@@ -1778,7 +1792,7 @@ bool queue_full(const struct thread_data *td)
 	return td->cur_depth >= td->latency_qd;
 }
 
-struct io_u *__get_io_u(struct thread_data *td)
+static struct io_u *__get_io_u_mode(struct thread_data *td, bool short_only)
 {
 	const bool needs_lock = td_async_processing(td);
 	struct io_u *io_u = NULL;
@@ -1790,12 +1804,17 @@ struct io_u *__get_io_u(struct thread_data *td)
 		__td_io_u_lock(td);
 
 again:
-	if (!io_u_rempty(&td->io_u_requeues)) {
-		io_u = io_u_rpop(&td->io_u_requeues);
-		io_u->resid = 0;
-		if (io_u->file && td->runstate == TD_FSYNCING) {
-			put_file_log(td, io_u->file);
-			io_u->file = NULL;
+	if (short_only || !io_u_rempty(&td->io_u_requeues)) {
+		if (short_only)
+			io_u = io_u_rpop_short(&td->io_u_requeues);
+		else
+			io_u = io_u_rpop(&td->io_u_requeues);
+		if (io_u) {
+			io_u->resid = 0;
+			if (io_u->file && td->runstate == TD_FSYNCING) {
+				put_file_log(td, io_u->file);
+				io_u->file = NULL;
+			}
 		}
 	} else if (!queue_full(td)) {
 		io_u = io_u_qpop(&td->io_u_freelist);
@@ -1818,7 +1837,7 @@ again:
 		assert(!(td->flags & TD_F_CHILD));
 		io_u_set(td, io_u, IO_U_F_IN_CUR_DEPTH);
 		io_u->ipo = NULL;
-	} else if (td_async_processing(td)) {
+	} else if (!short_only && td_async_processing(td)) {
 		int ret;
 		/*
 		 * We ran out, wait for async verify threads to finish and
@@ -1836,6 +1855,11 @@ again:
 		__td_io_u_unlock(td);
 
 	return io_u;
+}
+
+struct io_u *__get_io_u(struct thread_data *td)
+{
+	return __get_io_u_mode(td, false);
 }
 
 static bool check_get_trim(struct thread_data *td, struct io_u *io_u)
@@ -1945,19 +1969,21 @@ static void small_content_scramble(struct io_u *io_u)
  * Return an io_u to be processed. Gets a buflen and offset, sets direction,
  * etc. The returned io_u is fully ready to be prepped, populated and submitted.
  */
-struct io_u *get_io_u(struct thread_data *td)
+static struct io_u *get_io_u_mode(struct thread_data *td, bool short_only)
 {
 	struct fio_file *f;
 	struct io_u *io_u;
 	int do_scramble = 0;
 	long ret = 0;
 
-	io_u = __get_io_u(td);
+	io_u = __get_io_u_mode(td, short_only);
 	if (!io_u) {
 		dprint(FD_IO, "__get_io_u failed\n");
 		return NULL;
 	}
 
+	if (short_only)
+		goto out;
 	if (check_get_verify(td, io_u))
 		goto out;
 	if (check_get_trim(td, io_u))
@@ -2043,6 +2069,16 @@ err_put:
 	dprint(FD_IO, "get_io_u failed\n");
 	put_io_u(td, io_u);
 	return ERR_PTR(ret);
+}
+
+struct io_u *get_io_u(struct thread_data *td)
+{
+	return get_io_u_mode(td, false);
+}
+
+struct io_u *get_short_io_u(struct thread_data *td)
+{
+	return get_io_u_mode(td, true);
 }
 
 static void __io_u_log_error(struct thread_data *td, struct io_u *io_u)

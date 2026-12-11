@@ -6,6 +6,7 @@
 #include "io_ddir.h"
 #include "debug.h"
 #include "file.h"
+#include "io_u_queue.h"
 #include "workqueue.h"
 
 #ifdef CONFIG_LIBAIO
@@ -157,11 +158,49 @@ static inline bool io_u_is_short_retry(const struct io_u *io_u)
 	return io_u->xfer_buflen < io_u->buflen;
 }
 
+static inline bool io_u_has_short(const struct io_u_ring *ring)
+{
+	unsigned int i;
+
+	for (i = ring->tail; i != ring->head; i = (i + 1) & (ring->max - 1)) {
+		const struct io_u *io_u = ring->ring[i];
+
+		if (io_u_is_short_retry(io_u))
+			return true;
+	}
+
+	return false;
+}
+
+static inline struct io_u *io_u_rpop_short(struct io_u_ring *ring)
+{
+	unsigned int nr = (ring->head - ring->tail) & (ring->max - 1);
+	struct io_u *short_io = NULL;
+
+	if (!io_u_rempty(ring) &&
+	    io_u_is_short_retry(ring->ring[ring->tail]))
+		return io_u_rpop(ring);
+
+	/* Preserve the order of all other requeued I/Os. */
+	while (nr--) {
+		struct io_u *io_u = io_u_rpop(ring);
+
+		if (!short_io && io_u_is_short_retry(io_u))
+			short_io = io_u;
+		else
+			io_u_rpush(ring, io_u);
+	}
+
+	return short_io;
+}
+
 /*
  * io unit handling
  */
 extern struct io_u *__get_io_u(struct thread_data *);
 extern struct io_u *get_io_u(struct thread_data *);
+extern struct io_u *get_short_io_u(struct thread_data *);
+extern bool io_u_short_pending(struct thread_data *);
 extern void put_io_u(struct thread_data *, struct io_u *);
 extern void clear_io_u(struct thread_data *, struct io_u *);
 extern void requeue_io_u(struct thread_data *, struct io_u **);
