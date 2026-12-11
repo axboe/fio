@@ -33,6 +33,8 @@
 # - root privileges (zbd test)
 # - kernel 4.19 or later for zoned null block devices (zbd tests)
 # - CUnit support (unittests)
+# - Test 1026 is opt-in: set FIO_TEST_SHORT_IO=1 and provide at least 2 GiB
+#   of available memory and a working io_uring engine.
 #
 """
 
@@ -1247,6 +1249,15 @@ TEST_LIST = [
         'parameters':       ['-f', '{fio_path}', '--dut', '{nvmebdev}'],
         'success':          SUCCESS_DEFAULT,
         'requirements':     [Requirements.linux, Requirements.nvmebdev],
+    },
+    {
+        'test_id':          1026,
+        'test_class':       FioExeTest,
+        'exe':              't/short_io.py',
+        'parameters':       ['-f', '{fio_path}'],
+        'success':          SUCCESS_DEFAULT,
+        'requirements':     [Requirements.linux, Requirements.io_uring],
+        'force_skip':       os.environ.get('FIO_TEST_SHORT_IO') != '1',
     },
 ]
 

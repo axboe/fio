@@ -2106,7 +2106,8 @@ static void trim_block_info(struct thread_data *td, struct io_u *io_u)
 
 static void account_io_completion(struct thread_data *td, struct io_u *io_u,
 				  struct io_completion_data *icd,
-				  const enum fio_ddir idx, unsigned int bytes)
+				  const enum fio_ddir idx, unsigned int bytes,
+				  unsigned int sample_bytes)
 {
 	const int no_reduce = !gtod_reduce(td);
 	unsigned long long llnsec = 0;
@@ -2150,7 +2151,7 @@ static void account_io_completion(struct thread_data *td, struct io_u *io_u,
 		}
 
 		if (!td->o.disable_bw && per_unit_log(td->bw_log))
-			add_bw_sample(td, io_u, bytes, llnsec);
+			add_bw_sample(td, io_u, sample_bytes, llnsec);
 
 		if (no_reduce && per_unit_log(td->iops_log))
 			add_iops_sample(td, io_u, bytes);
@@ -2256,7 +2257,7 @@ static void io_completed(struct thread_data *td, struct io_u **io_u_ptr,
 			f->last_write = -1ULL;
 		}
 		if (should_account(td))
-			account_io_completion(td, io_u, icd, ddir, io_u->buflen);
+			account_io_completion(td, io_u, icd, ddir, io_u->buflen, 0);
 		return;
 	}
 
@@ -2264,6 +2265,7 @@ static void io_completed(struct thread_data *td, struct io_u **io_u_ptr,
 
 	if (!io_u->error && ddir_rw(ddir)) {
 		unsigned long long bytes = io_u->xfer_buflen - io_u->resid;
+		const unsigned int sample_bytes = bytes;
 		int ret;
 
 		/*
@@ -2281,6 +2283,9 @@ static void io_completed(struct thread_data *td, struct io_u **io_u_ptr,
 			}
 		}
 
+		/* Account for all transfers of this I/O, not just the last one. */
+		bytes = io_u->buflen - io_u->resid;
+
 		td->io_blocks[ddir]++;
 		td->io_bytes[ddir] += bytes;
 
@@ -2290,10 +2295,10 @@ static void io_completed(struct thread_data *td, struct io_u **io_u_ptr,
 		}
 
 		if (ddir == DDIR_WRITE)
-			file_log_write_comp(td, f, io_u->offset, bytes);
+			file_log_write_comp(td, f, io_u->verify_offset, bytes);
 
 		if (should_account(td))
-			account_io_completion(td, io_u, icd, ddir, bytes);
+			account_io_completion(td, io_u, icd, ddir, bytes, sample_bytes);
 
 		icd->bytes_done[ddir] += bytes;
 
