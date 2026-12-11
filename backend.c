@@ -520,7 +520,8 @@ sync_done:
 		 */
 		if (td->io_ops->commit == NULL)
 			io_u_queued(td, io_u);
-		if (bytes_issued)
+		if (bytes_issued &&
+		    (!ddir_rw(ddir) || !io_u_is_short_retry(io_u)))
 			*bytes_issued += io_u->xfer_buflen;
 		break;
 	case FIO_Q_BUSY:
@@ -1344,6 +1345,7 @@ static void do_io(struct thread_data *td, uint64_t *bytes_done)
 		if (td->o.io_submit_mode == IO_MODE_OFFLOAD) {
 			const unsigned long long blen = io_u->xfer_buflen;
 			const enum fio_ddir __ddir = acct_ddir(io_u);
+			const bool first = !io_u_is_short_retry(io_u);
 
 			if (td->error)
 				break;
@@ -1353,7 +1355,8 @@ static void do_io(struct thread_data *td, uint64_t *bytes_done)
 
 			if (ddir_rw(__ddir)) {
 				td->io_issues[__ddir]++;
-				td->io_issue_bytes[__ddir] += blen;
+				if (first)
+					td->io_issue_bytes[__ddir] += blen;
 				td->rate_io_issue_bytes[__ddir] += blen;
 			}
 

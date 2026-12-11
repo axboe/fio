@@ -152,6 +152,11 @@ struct io_u {
 	void *pi_attr;
 };
 
+static inline bool io_u_is_short_retry(const struct io_u *io_u)
+{
+	return io_u->xfer_buflen < io_u->buflen;
+}
+
 /*
  * io unit handling
  */
