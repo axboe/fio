@@ -1155,6 +1155,7 @@ static void do_io(struct thread_data *td, uint64_t *bytes_done)
 	unsigned int i;
 	int ret = 0;
 	uint64_t total_bytes, bytes_issued = 0;
+	bool drain_shorts = false;
 
 	for (i = 0; i < DDIR_RWDIR_CNT; i++)
 		bytes_done[i] = td->bytes_done[i];
@@ -1194,9 +1195,11 @@ static void do_io(struct thread_data *td, uint64_t *bytes_done)
 		td->o.number_ios *= 2;
 	}
 
-	while ((td->o.read_iolog_file && !flist_empty(&td->io_log_list)) ||
-		(!flist_empty(&td->trim_list)) || !io_issue_bytes_exceeded(td) ||
-		td->o.time_based) {
+retry_shorts:
+	while (drain_shorts ||
+	       (td->o.read_iolog_file && !flist_empty(&td->io_log_list)) ||
+	       !flist_empty(&td->trim_list) || !io_issue_bytes_exceeded(td) ||
+	       td->o.time_based) {
 		struct timespec comp_time;
 		struct io_u *io_u;
 		bool drain_trims = false;
@@ -1227,7 +1230,8 @@ static void do_io(struct thread_data *td, uint64_t *bytes_done)
 		 * regular I/O has been issued, issue the remaining ones in
 		 * one batch instead of leaking them.
 		 */
-		if (td->trim_entries && (td->flags & TD_F_TRIM_BACKLOG) &&
+		if (!drain_shorts && td->trim_entries &&
+		    (td->flags & TD_F_TRIM_BACKLOG) &&
 		    !td->o.time_based && io_issue_bytes_exceeded(td)) {
 			td->trim_batch = td->trim_entries;
 			drain_trims = true;
@@ -1239,18 +1243,21 @@ static void do_io(struct thread_data *td, uint64_t *bytes_done)
 		 * for those to run verification, if enabled.
 		 * Jobs read from iolog do not use this stop condition.
 		 */
-		if (!drain_trims && bytes_issued >= total_bytes &&
+		if (!drain_shorts && !drain_trims &&
+		    bytes_issued >= total_bytes &&
 		    !td->o.read_iolog_file &&
 		    (!td->o.time_based ||
 		     (td->o.time_based && td->o.verify != VERIFY_NONE)))
 			break;
 
-		io_u = get_io_u(td);
+		io_u = drain_shorts ? get_short_io_u(td) : get_io_u(td);
 		if (IS_ERR_OR_NULL(io_u)) {
 			int err = PTR_ERR(io_u);
 
 			io_u = NULL;
 			ddir = DDIR_INVAL;
+			if (drain_shorts && !err)
+				break;
 			if (err == -EBUSY) {
 				ret = FIO_Q_BUSY;
 				goto reap;
@@ -1433,6 +1440,13 @@ reap:
 			if (td->o.fill_device &&
 			    (td->error == ENOSPC || td->error == EDQUOT))
 				td->error = 0;
+		}
+
+		/* The final drain can discover a short I/O. */
+		if (ret >= 0 && !td->error && !td->terminate && !td->done &&
+		    !td->stop_io && io_u_short_pending(td)) {
+			drain_shorts = true;
+			goto retry_shorts;
 		}
 
 		if (should_fsync(td) &&

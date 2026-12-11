@@ -17,10 +17,11 @@ def main():
     args = parser.parse_args()
     fio = str(Path(args.fio).resolve())
     # A limit just above 8 GiB exposes retries counted as new submissions.
-    for engine, extra, shorts, minimum in (
-            ("psync", [], 4, None),
-            ("io_uring", ["--io_size=8589938688"], 5, None),
-            ("psync", ["--size=16g", "--io_size=8589938688"], 5, 8 * 1024**3)):
+    for engine, extra, shorts, expected in (
+            ("psync", [], 4, 8 * 1024**3),
+            ("io_uring", ["--io_size=8589938688"], 5, 10 * 1024**3),
+            ("io_uring", ["--number_ios=1"], 1, 2 * 1024**3),
+            ("psync", ["--size=16g", "--io_size=8589938688"], 5, 10 * 1024**3)):
         result = subprocess.run(
             [fio, "--name=short-io", "--filename=/dev/null",
              f"--ioengine={engine}", "--rw=write", "--size=8g", "--bs=2g",
@@ -32,7 +33,7 @@ def main():
         completed = write["clat_ns"]["N"]
         if (job["error"] != 0 or write["short_ios"] != shorts or
                 not completed or write["io_bytes"] != completed * 2 * 1024**3 or
-                (minimum is not None and write["io_bytes"] < minimum)):
+                write["io_bytes"] != expected):
             raise AssertionError(
                 f"{engine}: error={job['error']}, "
                 f"short_ios={write['short_ios']}, "
