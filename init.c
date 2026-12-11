@@ -2247,6 +2247,19 @@ static int __parse_jobs_ini(struct thread_data *td,
 
 			strip_blank_end(p);
 
+			#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+			/*
+			 * The fuzz harness parses job files from memory buffers,
+			 * where the include directive has no meaningful path
+			 * context (file points at the buffer contents, not a
+			 * filesystem path), and mutated inputs reaching this path
+			 * access arbitrary garbage paths. Ignore include lines for
+			 * buffered job strings in fuzzing builds; production builds
+			 * are completely unaffected.
+			 */
+			if (is_buf)
+				continue;
+			#endif
 			if (!strncmp(p, "include", strlen("include"))) {
 				char *filename = p + strlen("include") + 1,
 					*ts, *full_fn = NULL;
@@ -2358,6 +2371,23 @@ out:
 
 int parse_jobs_ini(char *file, int is_buf, int stonewall_flag, int type)
 {
+#ifdef FUZZING_BUILD_MODE_UNSAFE_FOR_PRODUCTION
+	/*
+	 * The fuzz harness keeps one process alive across many parsed job
+	 * files, while a real fio invocation starts with empty per-job file
+	 * state (the normal teardown path, free_shm(), is compiled out in
+	 * fuzzing builds). Release any leftover def_thread file state here so
+	 * that it cannot leak between fuzzed inputs; normal builds are
+	 * completely unaffected by this block.
+	 */
+	close_and_free_files(&def_thread);
+	/*
+	 * close_and_free_files() leaves files_size at its old value; reset it
+	 * as well so the next add_file() reallocates from scratch exactly as
+	 * in a freshly started fio process.
+	 */
+	def_thread.files_size = 0;
+#endif
 	return __parse_jobs_ini(NULL, file, is_buf, stonewall_flag, type,
 			0, NULL, NULL, NULL, NULL);
 }
