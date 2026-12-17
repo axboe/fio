@@ -21,16 +21,6 @@
 #include <linux/falloc.h>
 #endif
 
-static FLIST_HEAD(filename_list);
-
-/*
- * List entry for filename_list
- */
-struct file_name {
-	struct flist_head list;
-	char *filename;
-};
-
 static inline void clear_error(struct thread_data *td)
 {
 	td->error = 0;
@@ -1761,77 +1751,6 @@ static void get_file_type(struct fio_file *f)
 	}
 }
 
-static bool __is_already_allocated(const char *fname, bool set)
-{
-	struct flist_head *entry;
-	bool ret;
-
-	ret = file_bloom_exists(fname, set);
-	if (!ret)
-		return ret;
-
-	flist_for_each(entry, &filename_list) {
-		struct file_name *fn;
-
-		fn = flist_entry(entry, struct file_name, list);
-
-		if (!strcmp(fn->filename, fname))
-			return true;
-	}
-
-	return false;
-}
-
-static bool is_already_allocated(const char *fname)
-{
-	bool ret;
-
-	fio_file_hash_lock();
-	ret = __is_already_allocated(fname, false);
-	fio_file_hash_unlock();
-
-	return ret;
-}
-
-static void set_already_allocated(const char *fname)
-{
-	struct file_name *fn;
-
-	fn = malloc(sizeof(struct file_name));
-	fn->filename = strdup(fname);
-
-	fio_file_hash_lock();
-	if (!__is_already_allocated(fname, true)) {
-		flist_add_tail(&fn->list, &filename_list);
-		fn = NULL;
-	}
-	fio_file_hash_unlock();
-
-	if (fn) {
-		free(fn->filename);
-		free(fn);
-	}
-}
-
-static void free_already_allocated(void)
-{
-	struct flist_head *entry, *tmp;
-	struct file_name *fn;
-
-	if (flist_empty(&filename_list))
-		return;
-
-	fio_file_hash_lock();
-	flist_for_each_safe(entry, tmp, &filename_list) {
-		fn = flist_entry(entry, struct file_name, list);
-		free(fn->filename);
-		flist_del(&fn->list);
-		free(fn);
-	}
-
-	fio_file_hash_unlock();
-}
-
 static struct fio_file *alloc_new_file(struct thread_data *td)
 {
 	struct fio_file *f;
@@ -1887,11 +1806,6 @@ int add_file(struct thread_data *td, const char *fname, int numjob, int inc)
 					td->o.unique_filename);
 
 	sprintf(file_name + len, "%s", fname);
-
-	/* clean cloned siblings using existing files */
-	if (numjob && is_already_allocated(file_name) &&
-	    !exists_and_not_regfile(fname))
-		return 0;
 
 	f = alloc_new_file(td);
 
@@ -1952,9 +1866,6 @@ int add_file(struct thread_data *td, const char *fname, int numjob, int inc)
 	}
 
 	td->files_index++;
-
-	if (td->o.numjobs > 1)
-		set_already_allocated(file_name);
 
 	if (inc)
 		td->o.nr_files++;
@@ -2215,12 +2126,6 @@ bool fio_files_done(struct thread_data *td)
 			return false;
 
 	return true;
-}
-
-/* free memory used in initialization phase only */
-void filesetup_mem_free(void)
-{
-	free_already_allocated();
 }
 
 /*

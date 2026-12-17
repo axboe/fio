@@ -3257,7 +3257,6 @@ int parse_options(int argc, char *argv[])
 
 	free(ini_file);
 	fio_options_free(&def_thread);
-	filesetup_mem_free();
 
 	if (!thread_number) {
 		if (parse_dryrun())
