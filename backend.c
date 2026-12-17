@@ -1396,6 +1396,15 @@ reap:
 			continue;
 
 		if (!in_ramp_period(td) && should_check_rate(td)) {
+			/*
+			 * comp_time is only set on the completion paths
+			 * above. With an async engine and a rate limit,
+			 * completions may only be reaped by
+			 * io_u_quiesce(), leaving comp_time uninitialized.
+			 * Refresh it here so check_min_rate() always sees
+			 * a valid current time.
+			 */
+			fio_gettime(&comp_time, NULL);
 			if (check_min_rate(td, &comp_time)) {
 				if (exitall_on_terminate || td->o.exitall_error)
 					fio_terminate_threads(td->groupid, td->o.exit_what);
