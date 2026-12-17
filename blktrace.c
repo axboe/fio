@@ -681,12 +681,6 @@ static int find_earliest_io(struct blktrace_cursor *bcs, int nr_logs)
 
 static void merge_finish_file(struct blktrace_cursor *bcs, int i, int *nr_logs)
 {
-	bcs[i].iter++;
-	if (bcs[i].iter < bcs[i].nr_iter) {
-		fseek(bcs[i].f, 0, SEEK_SET);
-		return;
-	}
-
 	*nr_logs -= 1;
 
 	/* close file */
@@ -710,6 +704,13 @@ read_skip:
 	} else if (feof(bc->f)) {
 		if (!bc->length)
 			bc->length = bc->t.time;
+		if (++bc->iter < bc->nr_iter) {
+			if (fseek(bc->f, 0, SEEK_SET) < 0) {
+				td_verror(td, errno, "blktrace rewind");
+				return -1;
+			}
+			goto read_skip;
+		}
 		return ret;
 	} else if (ret < (int) sizeof(*t)) {
 		log_err("fio: iolog short read\n");
