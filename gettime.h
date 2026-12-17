@@ -17,7 +17,13 @@ enum fio_cs {
 };
 
 extern int fio_get_mono_time(struct timespec *);
+#ifdef __cplusplus
+extern "C" {
+#endif
 extern void fio_gettime(struct timespec *, void *);
+#ifdef __cplusplus
+}
+#endif
 extern void fio_gtod_init(void);
 extern void fio_clock_init(void);
 extern int fio_start_gtod_thread(void);
