@@ -745,8 +745,8 @@ static int write_trace(FILE *fp, struct blk_io_trace *t)
 int merge_blktrace_iologs(struct thread_data *td)
 {
 	int nr_logs = get_max_str_idx(td->o.read_iolog_file);
-	struct blktrace_cursor *bcs = malloc(sizeof(struct blktrace_cursor) *
-					     nr_logs);
+	struct blktrace_cursor *bcs = calloc(nr_logs,
+					     sizeof(struct blktrace_cursor));
 	struct blktrace_cursor *bc;
 	FILE *merge_fp;
 	char *str, *ptr, *name, *merge_buf = NULL;
