@@ -2382,7 +2382,7 @@ I/O engine
 			engine specific options. See `ROCm hipFile API`_ for information on
 			ROCm hipFile and how to install the ROCm stack.
 
-			.. _ROCm hipFile API: https://rocm.docs.amd.com/projects/hip/en/latest/reference/hip_runtime_api/modules/file_apis.html
+			.. _ROCm hipFile API: https://rocm.docs.amd.com/projects/hipFile/en/develop/index.html
 
 		**libmufile**
 			Synchronous I/O for Moore Threads GPUs using the libmufile C API.
@@ -3367,7 +3367,7 @@ with the caveat that when used on the command line, they must come after the
 		Use libcufile and nvidia-fs. This option performs I/O directly
 		between a GPUDirect Storage filesystem and GPU buffers,
 		avoiding use of a bounce buffer. If :option:`verify` is set,
-		cudaMemcpy is used to copy verificaton data between RAM and GPU.
+		cudaMemcpy is used to copy verification data between RAM and GPU.
 		Verification data is copied from RAM to GPU before a write
 		and from GPU to RAM after a read. :option:`direct` must be 1.
 	**posix**
