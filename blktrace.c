@@ -702,8 +702,6 @@ read_skip:
 		td_verror(td, errno, "read blktrace file");
 		return -1;
 	} else if (feof(bc->f)) {
-		if (!bc->length)
-			bc->length = bc->t.time;
 		if (++bc->iter < bc->nr_iter) {
 			if (fseek(bc->f, 0, SEEK_SET) < 0) {
 				td_verror(td, errno, "blktrace rewind");
@@ -719,6 +717,9 @@ read_skip:
 
 	if (bc->swap)
 		byteswap_trace(t);
+
+	if (!bc->iter && !(t->action & BLK_TC_ACT(BLK_TC_NOTIFY)))
+		bc->length = t->time;
 
 	/* skip over actions that fio does not care about */
 	if ((t->action & 0xffff) != __BLK_TA_QUEUE ||
