@@ -2360,20 +2360,52 @@ before IO is started. This eliminates the need to map and release for each IO.
 This is more efficient, and reduces the IO latency as well.
 .TP
 .BI (io_uring)dmabuf \fR=\fPstr
-Select the DMA-BUF exporter for the IO buffers. Allowed values are:
+Select the DMA-BUF exporter for the IO buffers. The IO buffers are allocated
+from the exporter and registered with io_uring as DMA-BUF-backed fixed buffers,
+once for each file of the job, so that the device DMAs directly to/from the
+DMA-BUF. Allowed values are:
 .RS
 .TP
 .B none
 Do not use DMA-BUF-backed buffers. This is the default.
 .TP
 .B udmabuf
-Allocate the IO buffers from a udmabuf (\fB/dev/udmabuf\fR) region and
-register them with io_uring as DMA-BUF-backed fixed buffers, so that the
-device DMAs directly to/from the DMA-BUF. Requires \fBdirect\fR=1;
-buffered IO is not supported. Requires a kernel that supports
-the extended buffer registration update. Not supported io_uring_cmd mode
-as kernel lacks support for passthrough.
+Allocate the IO buffers from a udmabuf (\fB/dev/udmabuf\fR) region, which is
+system memory.
+.TP
+.B rocm
+Allocate the IO buffers from the memory of an AMD GPU and export them with
+ROCm, for peer-to-peer IO between the storage device and the GPU.
+\fBdmabuf_gpu_id\fR selects the GPU. Requires fio to be configured with
+\-\-enable\-rocm\-dmabuf.
+.RS
+.P
+GPU memory is not accessed from the CPU. fio fills and verifies a buffer in
+host memory and copies between that and the GPU: to the GPU before a write is
+queued, if \fBverify\fR or \fBrefill_buffers\fR is set, and from the GPU after
+a read has completed, if \fBverify\fR is set. These copies are not part of the
+completion latencies, but they are done by the job and lower the rate at which
+it issues IO. Without these options the GPU memory holds the initial contents
+of the IO buffers for writes and \fBscramble_buffers\fR has no effect, and the
+data read stays on the GPU.
+.P
+Whether the IO is peer-to-peer is up to the GPU driver. If the storage device
+cannot reach the GPU memory, e.g. because of how the two are connected, the
+driver may move the buffer to system memory when it is registered, and IO still
+works.
 .RE
+.P
+Requires Linux 7.4 or later and \fBdirect\fR=1; buffered IO is not supported.
+The files have to be NVMe block devices and not multipath or stacked devices.
+\fBhipri\fR is not supported, and neither are \fBfixedbufs\fR and \fBiomem\fR,
+as the exporter provides the IO buffers. The IO buffers, that is \fBiodepth\fR
+times the largest block size, have to be under 4GiB. Not supported in
+io_uring_cmd mode as the kernel lacks support for passthrough.
+.RE
+.TP
+.BI (io_uring)dmabuf_gpu_id \fR=\fPint
+The ID of the GPU that \fBdmabuf\fR=rocm allocates the IO buffers from, as
+numbered by ROCm. Default is 0.
 .TP
 .BI (io_uring,io_uring_cmd)nonvectored \fR=\fPint
 With this option, fio will use non-vectored read/write commands, where address

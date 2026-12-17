@@ -184,6 +184,7 @@ cuda13="no"
 libcufile="no"
 libhipfile="no"
 libmufile="no"
+rocm_dmabuf="no"
 disable_lex=""
 disable_pmem="no"
 disable_native="no"
@@ -261,6 +262,8 @@ for opt do
   ;;
   --enable-libmufile) libmufile="yes"
   ;;
+  --enable-rocm-dmabuf) rocm_dmabuf="yes"
+  ;;
   --disable-native) disable_native="yes"
   ;;
   --with-ime=*) ime_path="$optarg"
@@ -334,6 +337,7 @@ if test "$show_help" = "yes" ; then
   echo "--enable-libcufile      Enable GPUDirect Storage cuFile support"
   echo "--enable-libhipfile     Enable ROCm hipFile support"
   echo "--enable-libmufile      Enable Moore Threads libmufile support"
+  echo "--enable-rocm-dmabuf    Enable io_uring dmabuf buffers in AMD GPU memory"
   echo "--disable-native        Don't build for native host"
   echo "--with-ime=             Install path for DDN's Infinite Memory Engine"
   echo "--enable-libiscsi       Enable iscsi support"
@@ -3045,6 +3049,41 @@ fi
 print_config "libmufile" "$libmufile"
 
 ##########################################
+# ROCm dmabuf exporter probe
+if test "$rocm_dmabuf" != "no" ; then
+cat > $TMPC << EOF
+#include <stdint.h>
+#include <hip/hip_runtime.h>
+#include <hsa/hsa.h>
+#include <hsa/hsa_ext_amd.h>
+
+int main(int argc, char* argv[]) {
+  void *buf = NULL;
+  uint64_t offset;
+  int fd;
+
+  hipMalloc(&buf, 0);
+  hsa_amd_portable_export_dmabuf(buf, 0, &fd, &offset);
+  return hsa_amd_portable_close_dmabuf(fd);
+}
+EOF
+  ROCM_PATH="${ROCM_PATH:-/opt/rocm}"
+  ROCM_DMABUF_CFLAGS="-D__HIP_PLATFORM_AMD__ -I${ROCM_PATH}/include"
+  ROCM_DMABUF_LIBS="-L${ROCM_PATH}/lib -Wl,-rpath,${ROCM_PATH}/lib -lamdhip64 -lhsa-runtime64"
+  if compile_prog "$ROCM_DMABUF_CFLAGS" "$ROCM_DMABUF_LIBS" "rocm dmabuf"; then
+    rocm_dmabuf="yes"
+    CFLAGS="$ROCM_DMABUF_CFLAGS $CFLAGS"
+    LIBS="$ROCM_DMABUF_LIBS $LIBS"
+  else
+    if test "$rocm_dmabuf" = "yes" ; then
+      feature_not_found "rocm dmabuf" ""
+    fi
+    rocm_dmabuf="no"
+  fi
+fi
+print_config "ROCm dmabuf exporter" "$rocm_dmabuf"
+
+##########################################
 # cuda 13 probe
 if test "$cuda" != "no" || test "$libcufile" != "no"; then
 cat > $TMPC << EOF
@@ -3570,6 +3609,9 @@ if test "$libhipfile" = "yes" ; then
 fi
 if test "$libmufile" = "yes" ; then
   output_sym "CONFIG_LIBMUFILE"
+fi
+if test "$rocm_dmabuf" = "yes" ; then
+  output_sym "CONFIG_ROCM_DMABUF"
 fi
 if test "$cuda13" = "yes" ; then
   output_sym "CONFIG_CUDA13"
