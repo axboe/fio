@@ -378,6 +378,12 @@ struct thread_data {
 	uint64_t io_issues[DDIR_RWDIR_CNT];
 	uint64_t verify_read_issues;
 	uint64_t io_issue_bytes[DDIR_RWDIR_CNT];
+	/*
+	 * Bytes issued in the current do_io() pass. Like io_issue_bytes,
+	 * each byte is counted once, however many times a short I/O
+	 * remainder is resubmitted.
+	 */
+	uint64_t bytes_issued;
 	uint64_t verify_bytes_prepped;
 	uint64_t loops;
 
@@ -782,7 +788,7 @@ extern void free_threads_shm(void);
 extern void reset_all_stats(struct thread_data *);
 
 extern int io_queue_event(struct thread_data *td, struct io_u *io_u, int *ret,
-		   enum fio_ddir ddir, uint64_t *bytes_issued, int from_verify,
+		   enum fio_ddir ddir, int from_verify,
 		   struct timespec *comp_time);
 
 /*

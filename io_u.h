@@ -90,6 +90,12 @@ struct io_u {
 	struct io_piece *ipo;
 
 	unsigned long long resid;
+	/*
+	 * Bytes already transferred by short completions of this request.
+	 * They are accounted as completed when the final piece completes,
+	 * so that the request is counted once with its full length.
+	 */
+	unsigned long long short_bytes;
 	unsigned int error;
 
 	int inflight_idx;
@@ -160,6 +166,7 @@ extern struct io_u *get_io_u(struct thread_data *);
 extern void put_io_u(struct thread_data *, struct io_u *);
 extern void clear_io_u(struct thread_data *, struct io_u *);
 extern void requeue_io_u(struct thread_data *, struct io_u **);
+extern void io_u_account_short_requeue(struct thread_data *, struct io_u *);
 extern int __must_check io_u_sync_complete(struct thread_data *, struct io_u *);
 extern int __must_check io_u_queued_complete(struct thread_data *, int);
 extern void io_u_queued(struct thread_data *, struct io_u *);

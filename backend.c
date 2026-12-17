@@ -449,7 +449,7 @@ static int wait_for_completions(struct thread_data *td, struct timespec *time)
 }
 
 int io_queue_event(struct thread_data *td, struct io_u *io_u, int *ret,
-		   enum fio_ddir ddir, uint64_t *bytes_issued, int from_verify,
+		   enum fio_ddir ddir, int from_verify,
 		   struct timespec *comp_time)
 {
 	switch (*ret) {
@@ -461,9 +461,6 @@ int io_queue_event(struct thread_data *td, struct io_u *io_u, int *ret,
 		} else if (io_u->resid) {
 			long long bytes = io_u->xfer_buflen - io_u->resid;
 			struct fio_file *f = io_u->file;
-
-			if (bytes_issued)
-				*bytes_issued += bytes;
 
 			if (!from_verify)
 				trim_io_piece(io_u);
@@ -480,6 +477,18 @@ int io_queue_event(struct thread_data *td, struct io_u *io_u, int *ret,
 				break;
 			}
 
+			/*
+			 * Count the full request as issued, and carry
+			 * the transferred part forward to be accounted
+			 * as completed with the final piece. If the
+			 * remainder is resubmitted below,
+			 * io_u_account_short_requeue() undoes the
+			 * counting of the remainder, which the
+			 * resubmission counts again.
+			 */
+			td->bytes_issued += io_u->xfer_buflen;
+			io_u->short_bytes += bytes;
+
 			io_u->xfer_buflen = io_u->resid;
 			io_u->xfer_buf += bytes;
 			io_u->offset += bytes;
@@ -490,8 +499,16 @@ int io_queue_event(struct thread_data *td, struct io_u *io_u, int *ret,
 			if (io_u->offset == f->real_file_size)
 				goto sync_done;
 
+			io_u_account_short_requeue(td, io_u);
+			/*
+			 * io_u_account_short_requeue() already
+			 * decremented io_issues, don't let
+			 * requeue_io_u() do it again.
+			 */
+			io_u_clear(td, io_u, IO_U_F_FLIGHT);
 			requeue_io_u(td, &io_u);
 		} else {
+			td->bytes_issued += io_u->xfer_buflen;
 sync_done:
 			if (comp_time && should_check_rate(td))
 				fio_gettime(comp_time, NULL);
@@ -520,8 +537,7 @@ sync_done:
 		 */
 		if (td->io_ops->commit == NULL)
 			io_u_queued(td, io_u);
-		if (bytes_issued)
-			*bytes_issued += io_u->xfer_buflen;
+		td->bytes_issued += io_u->xfer_buflen;
 		break;
 	case FIO_Q_BUSY:
 		if (!from_verify)
@@ -778,7 +794,7 @@ static void do_verify(struct thread_data *td, uint64_t verify_bytes)
 
 		ret = io_u_submit(td, io_u);
 
-		if (io_queue_event(td, io_u, &ret, ddir, NULL, 1, NULL))
+		if (io_queue_event(td, io_u, &ret, ddir, 1, NULL))
 			break;
 
 		/*
@@ -1153,7 +1169,9 @@ static void do_io(struct thread_data *td, uint64_t *bytes_done)
 {
 	unsigned int i;
 	int ret = 0;
-	uint64_t total_bytes, bytes_issued = 0;
+	uint64_t total_bytes;
+
+	td->bytes_issued = 0;
 
 	for (i = 0; i < DDIR_RWDIR_CNT; i++)
 		bytes_done[i] = td->bytes_done[i];
@@ -1195,7 +1213,8 @@ static void do_io(struct thread_data *td, uint64_t *bytes_done)
 
 	while ((td->o.read_iolog_file && !flist_empty(&td->io_log_list)) ||
 		(!flist_empty(&td->trim_list)) || !io_issue_bytes_exceeded(td) ||
-		td->o.time_based) {
+		td->o.time_based || td->io_u_queued || td->io_u_in_flight ||
+		(td->o.io_submit_mode == IO_MODE_OFFLOAD && td->cur_depth)) {
 		struct timespec comp_time;
 		struct io_u *io_u;
 		bool drain_trims = false;
@@ -1237,12 +1256,31 @@ static void do_io(struct thread_data *td, uint64_t *bytes_done)
 		 * based runs, but we still need to break out of the loop
 		 * for those to run verification, if enabled.
 		 * Jobs read from iolog do not use this stop condition.
+		 *
+		 * Outstanding I/O may still complete short, and its
+		 * remainder has to be submitted even though the limit
+		 * has been reached, so reap it first and only break if
+		 * no remainder was requeued. A requeued remainder is
+		 * submitted below before any new I/O.
 		 */
-		if (!drain_trims && bytes_issued >= total_bytes &&
-		    !td->o.read_iolog_file &&
-		    (!td->o.time_based ||
-		     (td->o.time_based && td->o.verify != VERIFY_NONE)))
+		if (!drain_trims && !td->o.read_iolog_file &&
+		    io_u_rempty(&td->io_u_requeues) &&
+		    ((td->bytes_issued >= total_bytes &&
+		      (!td->o.time_based ||
+		       (td->o.time_based && td->o.verify != VERIFY_NONE))) ||
+		     (io_issue_bytes_exceeded(td) && !td->o.time_based &&
+		      flist_empty(&td->trim_list)))) {
+			if (td->o.io_submit_mode == IO_MODE_OFFLOAD &&
+			    td->cur_depth) {
+				workqueue_flush(&td->io_wq);
+				continue;
+			}
+			if (td->io_u_queued || td->io_u_in_flight) {
+				io_u_quiesce(td);
+				continue;
+			}
 			break;
+		}
 
 		io_u = get_io_u(td);
 		if (IS_ERR_OR_NULL(io_u)) {
@@ -1368,7 +1406,7 @@ static void do_io(struct thread_data *td, uint64_t *bytes_done)
 			if (ddir_rw(ddir) && should_check_rate(td))
 				td->rate_next_io_time[ddir] = usec_for_io(td, ddir);
 
-			if (io_queue_event(td, io_u, &ret, ddir, &bytes_issued, 0, &comp_time))
+			if (io_queue_event(td, io_u, &ret, ddir, 0, &comp_time))
 				break;
 
 			/*

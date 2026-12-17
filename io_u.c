@@ -997,6 +997,59 @@ void requeue_io_u(struct thread_data *td, struct io_u **io_u)
 	*io_u = NULL;
 }
 
+/*
+ * A short I/O is about to be requeued so that its remainder
+ * (io_u->resid bytes) can be resubmitted. The remainder was already
+ * counted when the request was first submitted, and submitting it
+ * again will count it again. Undo that part of the accounting here,
+ * so that each request and each byte is counted once. This mirrors
+ * what td_io_queue() does when an engine returns FIO_Q_BUSY.
+ *
+ * Without this, the io_size limit is checked against issued bytes
+ * including resubmitted remainders, and jobs with short I/O stop
+ * before they have transferred io_size bytes. Rate pacing, which is
+ * based on rate_io_issue_bytes, is likewise thrown off.
+ *
+ * The caller must make sure requeue_io_u() does not decrement
+ * io_issues a second time: the asynchronous path clears IO_U_F_FLIGHT
+ * in io_completed() before getting here, and the synchronous path in
+ * io_queue_event() clears it explicitly.
+ */
+void io_u_account_short_requeue(struct thread_data *td, struct io_u *io_u)
+{
+	const bool needs_lock = td_async_processing(td);
+	struct thread_data *parent = td->parent ? td->parent : td;
+	enum fio_ddir ddir = acct_ddir(io_u);
+
+	if (!ddir_rw(ddir))
+		return;
+
+	/*
+	 * bytes_issued is accounted by io_queue_event() on the td that
+	 * submitted the I/O, which is the offload worker in offload
+	 * mode. The other counters are accounted on the parent td in
+	 * that mode, when the I/O is enqueued for the worker.
+	 */
+	td->bytes_issued -= io_u->resid;
+
+	if (needs_lock)
+		__td_io_u_lock(parent);
+
+	/*
+	 * td_io_queue() does not count verify backlog reads in
+	 * io_issues/io_issue_bytes, but the offload enqueue path in
+	 * do_io() does, hence the parent check.
+	 */
+	if (!(io_u->flags & IO_U_F_VER_LIST) || td->parent) {
+		parent->io_issues[ddir]--;
+		parent->io_issue_bytes[ddir] -= io_u->resid;
+	}
+	parent->rate_io_issue_bytes[ddir] -= io_u->resid;
+
+	if (needs_lock)
+		__td_io_u_unlock(parent);
+}
+
 static void setup_strided_zone_mode(struct thread_data *td, struct io_u *io_u)
 {
 	struct fio_file *f = io_u->file;
@@ -1803,6 +1856,7 @@ again:
 		io_u->file = NULL;
 		io_u->buflen = 0;
 		io_u->resid = 0;
+		io_u->short_bytes = 0;
 		io_u->end_io = NULL;
 	}
 
@@ -2106,7 +2160,7 @@ static void trim_block_info(struct thread_data *td, struct io_u *io_u)
 
 static void account_io_completion(struct thread_data *td, struct io_u *io_u,
 				  struct io_completion_data *icd,
-				  const enum fio_ddir idx, unsigned int bytes)
+				  const enum fio_ddir idx, unsigned long long bytes)
 {
 	const int no_reduce = !gtod_reduce(td);
 	unsigned long long llnsec = 0;
@@ -2162,7 +2216,7 @@ static void account_io_completion(struct thread_data *td, struct io_u *io_u,
 }
 
 static void file_log_write_comp(const struct thread_data *td, struct fio_file *f,
-				uint64_t offset, unsigned int bytes)
+				uint64_t offset, unsigned long long bytes)
 {
 	if (!f)
 		return;
@@ -2271,15 +2325,25 @@ static void io_completed(struct thread_data *td, struct io_u **io_u_ptr,
 		 * appropriately!
 		 */
 		if (bytes && io_u->resid) {
+			/*
+			 * Carry the transferred part forward: it is
+			 * accounted below if this is the end of the
+			 * file, or when the final piece completes.
+			 */
+			io_u->short_bytes += bytes;
 			io_u->xfer_buflen = io_u->resid;
 			io_u->xfer_buf += bytes;
 			io_u->offset += bytes;
 			td->ts.short_io_u[io_u->ddir]++;
 			if (io_u->offset < io_u->file->real_file_size) {
+				io_u_account_short_requeue(td, io_u);
 				requeue_io_u(td, io_u_ptr);
 				return;
 			}
+			bytes = 0;
 		}
+
+		bytes += io_u->short_bytes;
 
 		td->io_blocks[ddir]++;
 		td->io_bytes[ddir] += bytes;
@@ -2290,7 +2354,9 @@ static void io_completed(struct thread_data *td, struct io_u **io_u_ptr,
 		}
 
 		if (ddir == DDIR_WRITE)
-			file_log_write_comp(td, f, io_u->offset, bytes);
+			file_log_write_comp(td, f,
+					    io_u->offset - io_u->short_bytes,
+					    bytes);
 
 		if (should_account(td))
 			account_io_completion(td, io_u, icd, ddir, bytes);
