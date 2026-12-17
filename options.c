@@ -781,7 +781,7 @@ static int str_rwmix_write_cb(void *data, long long *val)
 	return 0;
 }
 
-static int str_exitall_cb(void)
+static int str_exitall_cb(void fio_unused *data, int fio_unused *il)
 {
 	exitall_on_terminate = true;
 	return 0;
@@ -813,9 +813,10 @@ int fio_cpus_split(os_cpu_mask_t *mask, unsigned int cpu_index)
 	return fio_cpu_count(mask);
 }
 
-static int str_cpumask_cb(void *data, unsigned long long *val)
+static int str_cpumask_cb(void *data, long long *val)
 {
 	struct thread_data *td = cb_data_to_td(data);
+	unsigned long long v = *val;
 	unsigned int i;
 	long max_cpu;
 	int ret;
@@ -833,7 +834,7 @@ static int str_cpumask_cb(void *data, unsigned long long *val)
 	max_cpu = cpus_configured();
 
 	for (i = 0; i < sizeof(int) * 8; i++) {
-		if ((1 << i) & *val) {
+		if ((1ULL << i) & v) {
 			if (i >= max_cpu) {
 				log_err("fio: CPU %d too large (max=%ld)\n", i,
 								max_cpu - 1);
@@ -954,7 +955,7 @@ static int str_log_cpus_allowed_cb(void *data, const char *input)
 #endif /* FIO_HAVE_CPU_AFFINITY */
 
 #ifdef CONFIG_LIBNUMA
-static int str_numa_cpunodes_cb(void *data, char *input)
+static int str_numa_cpunodes_cb(void *data, const char *input)
 {
 	struct thread_data *td = cb_data_to_td(data);
 	struct bitmask *verify_bitmask;
@@ -979,13 +980,14 @@ static int str_numa_cpunodes_cb(void *data, char *input)
 	return 0;
 }
 
-static int str_numa_mpol_cb(void *data, char *input)
+static int str_numa_mpol_cb(void *data, const char *input)
 {
 	struct thread_data *td = cb_data_to_td(data);
 	const char * const policy_types[] =
 		{ "default", "prefer", "bind", "interleave", "local", NULL };
 	int i;
-	char *nodelist;
+	const char *nodelist;
+	size_t mode_len;
 	struct bitmask *verify_bitmask;
 
 	if (parse_dryrun())
@@ -995,12 +997,15 @@ static int str_numa_mpol_cb(void *data, char *input)
 
 	nodelist = strchr(input, ':');
 	if (nodelist) {
-		/* NUL-terminate mode */
-		*nodelist++ = '\0';
+		mode_len = nodelist - input;
+		nodelist++;
+	} else {
+		mode_len = strlen(input);
 	}
 
 	for (i = 0; i <= MPOL_LOCAL; i++) {
-		if (!strcmp(input, policy_types[i])) {
+		if (strlen(policy_types[i]) == mode_len &&
+		    !strncmp(input, policy_types[i], mode_len)) {
 			td->o.numa_mem_mode = i;
 			break;
 		}
@@ -1016,8 +1021,8 @@ static int str_numa_mpol_cb(void *data, char *input)
 		 * Insist on a nodelist of one node only
 		 */
 		if (nodelist) {
-			char *rest = nodelist;
-			while (isdigit(*rest))
+			const char *rest = nodelist;
+			while (isdigit((unsigned char)*rest))
 				rest++;
 			if (*rest) {
 				log_err("fio: one node only for \'prefer\'\n");
@@ -1033,7 +1038,7 @@ static int str_numa_mpol_cb(void *data, char *input)
 		 * Default to online nodes with memory if no nodelist
 		 */
 		if (!nodelist)
-			nodelist = strdup("all");
+			nodelist = "all";
 		break;
 	case MPOL_LOCAL:
 	case MPOL_DEFAULT:
@@ -1774,7 +1779,7 @@ static int str_buffer_pattern_cb(void *data, const char *input)
 	return 0;
 }
 
-static int str_buffer_compress_cb(void *data, unsigned long long *il)
+static int str_buffer_compress_cb(void *data, long long *il)
 {
 	struct thread_data *td = cb_data_to_td(data);
 
@@ -1783,7 +1788,7 @@ static int str_buffer_compress_cb(void *data, unsigned long long *il)
 	return 0;
 }
 
-static int str_dedupe_cb(void *data, unsigned long long *il)
+static int str_dedupe_cb(void *data, long long *il)
 {
 	struct thread_data *td = cb_data_to_td(data);
 
@@ -1904,7 +1909,7 @@ static int str_size_cb(void *data, long long *__val)
 	return 0;
 }
 
-static int str_io_size_cb(void *data, unsigned long long *__val)
+static int str_io_size_cb(void *data, long long *__val)
 {
 	struct thread_data *td = cb_data_to_td(data);
 	unsigned long long v = *__val;

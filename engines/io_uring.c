@@ -396,7 +396,7 @@ static int str_write_mode_cb(void *data, const char *str)
 	return 0;
 }
 
-static int fio_ioring_sqpoll_cb(void *data, unsigned long long *val)
+static int fio_ioring_sqpoll_cb(void *data, long long *val)
 {
 	struct ioring_options *o = data;
 
