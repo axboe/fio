@@ -678,6 +678,68 @@ class FioJobFileTest_t0039(FioJobFileTest):
             self.passed = False
 
 
+class FioJobFileTest_t0041(FioJobFileTest):
+    """
+    Make sure fsync/fdatasync go to the file the writes before them went to
+    and do not take a turn from round robin file service. Each job in
+    t0041.fio writes an iolog; check every sync against the last write and
+    check the order in which the files were written.
+    """
+    # iolog: (number of files, sync interval, writes per round robin turn)
+    # A turn of None means the files are chosen at random.
+    JOBS = {
+        't0041-rr-fsync.iolog':         (2, 1, 1),
+        't0041-rr2-fdatasync.iolog':    (2, 2, 2),
+        't0041-rr3-fsync.iolog':        (3, 1, 1),
+        't0041-random-fdatasync.iolog': (2, 1, None),
+    }
+
+    def check_iolog(self, iolog, nrfiles, interval, turn):
+        """Return a failure reason for one iolog, or None if it is fine."""
+        file_data = self.get_file_fail(os.path.join(self.paths['test_dir'], iolog))
+        if not file_data:
+            return f"{iolog} missing"
+
+        writes = []
+        syncs = 0
+        for line in file_data.splitlines():
+            fields = line.split()
+            if len(fields) != 5:
+                continue
+            filename, action = fields[1], fields[2]
+            if action == 'write':
+                writes.append(filename)
+            elif action in ('sync', 'datasync'):
+                syncs += 1
+                if not writes or writes[-1] != filename:
+                    last = writes[-1] if writes else None
+                    return f"{iolog} {action} of {filename} after write to {last}"
+
+        files = sorted(set(writes))
+        if len(files) != nrfiles:
+            return f"{iolog} wrote {len(files)} files instead of {nrfiles}"
+        if syncs < len(writes) // interval - 1:
+            return f"{iolog} only {syncs} syncs for {len(writes)} writes"
+        if turn:
+            for i, filename in enumerate(writes):
+                if filename != files[(i // turn) % nrfiles]:
+                    return f"{iolog} write {i} went to {filename} out of turn"
+
+        return None
+
+    def check_result(self):
+        super().check_result()
+
+        if not self.passed:
+            return
+
+        for iolog, (nrfiles, interval, turn) in self.JOBS.items():
+            reason = self.check_iolog(iolog, nrfiles, interval, turn)
+            if reason:
+                self.failure_reason += f" {reason},"
+                self.passed = False
+
+
 TEST_LIST = [
     {
         'test_id':          1,
@@ -1033,6 +1095,15 @@ TEST_LIST = [
         'test_id':          39,
         'test_class':       FioJobFileTest_t0039,
         'job':              't0039.fio',
+        'success':          SUCCESS_DEFAULT,
+        'pre_job':          None,
+        'pre_success':      None,
+        'requirements':     [],
+    },
+    {
+        'test_id':          41,
+        'test_class':       FioJobFileTest_t0041,
+        'job':              't0041.fio',
         'success':          SUCCESS_DEFAULT,
         'pre_job':          None,
         'pre_success':      None,
