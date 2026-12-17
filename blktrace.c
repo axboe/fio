@@ -701,6 +701,9 @@ read_skip:
 	if (ferror(bc->f)) {
 		td_verror(td, errno, "read blktrace file");
 		return -1;
+	} else if (ret && ret < (int) sizeof(*t)) {
+		log_err("fio: iolog short read\n");
+		return -1;
 	} else if (feof(bc->f)) {
 		if (++bc->iter < bc->nr_iter) {
 			if (fseek(bc->f, 0, SEEK_SET) < 0) {
@@ -710,10 +713,9 @@ read_skip:
 			goto read_skip;
 		}
 		return ret;
-	} else if (ret < (int) sizeof(*t)) {
-		log_err("fio: iolog short read\n");
-		return -1;
 	}
+
+	assert(ret == sizeof(*t));
 
 	if (bc->swap)
 		byteswap_trace(t);
