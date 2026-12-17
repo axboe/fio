@@ -822,28 +822,33 @@ static int fio_blkio_getevents(struct thread_data *td, unsigned int min,
 				 NULL);
 		if (n < 0) {
 			fio_blkio_log_err(blkioq_do_io);
-			return -1;
+			return n;
 		}
 		return n;
 	case FIO_BLKIO_WAIT_MODE_EVENTFD:
 		n = blkioq_do_io(data->q, data->completions, 0, (int)max, NULL);
 		if (n < 0) {
 			fio_blkio_log_err(blkioq_do_io);
-			return -1;
+			return n;
 		}
 		while (n < (int)min) {
-			ret = read(data->completion_fd, &event, sizeof(event));
+			do {
+				ret = read(data->completion_fd, &event,
+					   sizeof(event));
+			} while (ret < 0 && errno == EINTR);
 			if (ret != sizeof(event)) {
+				int err = errno;
+
 				log_err("fio: read() on the completion fd returned %d\n",
 					ret);
-				return -1;
+				return ret < 0 ? -err : -EIO;
 			}
 
 			ret = blkioq_do_io(data->q, data->completions + n, 0,
 					   (int)max - n, NULL);
 			if (ret < 0) {
 				fio_blkio_log_err(blkioq_do_io);
-				return -1;
+				return ret;
 			}
 
 			n += ret;
@@ -855,14 +860,14 @@ static int fio_blkio_getevents(struct thread_data *td, unsigned int min,
 					   (int)max - n, NULL);
 			if (ret < 0) {
 				fio_blkio_log_err(blkioq_do_io);
-				return -1;
+				return ret;
 			}
 
 			n += ret;
 		}
 		return n;
 	default:
-		return -1;
+		return -EINVAL;
 	}
 }
 

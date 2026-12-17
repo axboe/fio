@@ -350,22 +350,28 @@ static int fio_iscsi_getevents(struct thread_data *td, unsigned int min,
 
 		ret = poll(iscsi_info->pfds, iscsi_info->nr_luns, -1);
 		if (ret < 0) {
-			if (errno == EINTR || errno == EAGAIN) {
+			int err = errno;
+
+			if (err == EINTR || err == EAGAIN) {
 				continue;
 			}
 			log_err("iscsi: failed to poll events: %s.\n",
-				strerror(errno));
-			break;
+				strerror(err));
+			return -err;
 		}
 
 		for (int i = 0; i < iscsi_info->nr_luns; i++) {
 			ret = iscsi_service(iscsi_info->luns[i]->iscsi,
 					    iscsi_info->pfds[i].revents);
-			assert(ret >= 0);
+			if (ret < 0) {
+				log_err("iscsi: iscsi_service failed: %s.\n",
+					iscsi_get_error(iscsi_info->luns[i]->iscsi));
+				return -EIO;
+			}
 		}
 	}
 
-	return ret < 0 ? ret : iscsi_info->nr_events;
+	return iscsi_info->nr_events;
 }
 
 static struct io_u *fio_iscsi_event(struct thread_data *td, int event)

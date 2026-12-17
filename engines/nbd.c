@@ -280,9 +280,11 @@ static int nbd_getevents(struct thread_data *td, unsigned int min,
 	while (events < min) {
 		r = nbd_poll(nbd_data->nbd, timeout);
 		if (r == -1) {
+			int err = nbd_get_errno();
+
 			/* error in poll */
 			log_err("fio: nbd_poll: %s\n", nbd_get_error());
-			return -1;
+			return err ? -err : -EIO;
 		}
 		else {
 			/* poll made progress */

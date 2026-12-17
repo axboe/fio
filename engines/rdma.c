@@ -664,16 +664,20 @@ static int fio_rdmaio_getevents(struct thread_data *td, unsigned int min,
 
 again:
 	if (ibv_get_cq_event(rd->channel, &ev_cq, &ev_ctx) != 0) {
+		int err = errno;
+
 		log_err("fio: Failed to get cq event!\n");
-		return -1;
+		return err ? -err : -EIO;
 	}
 	if (ev_cq != rd->cq) {
 		log_err("fio: Unknown CQ!\n");
-		return -1;
+		return -EIO;
 	}
-	if (ibv_req_notify_cq(rd->cq, 0) != 0) {
+	ret = ibv_req_notify_cq(rd->cq, 0);
+	if (ret != 0) {
 		log_err("fio: Failed to set notify!\n");
-		return -1;
+		/* ibv_req_notify_cq() returns a positive errno */
+		return -ret;
 	}
 
 	ret = cq_event_handler(td, comp_opcode);

@@ -452,6 +452,74 @@ static struct io_u * daos_fio_event(struct thread_data *td, int event)
 	return dd->io_us[event];
 }
 
+/*
+ * Convert a negative DAOS DER_* error code to a positive errno.
+ *
+ * This mirrors daos_der2errno() from daos/common.h, but that header is
+ * not exported in DAOS packages, so keep a local copy of the mapping.
+ * Unmapped codes fall back to EIO.
+ */
+static int fio_daos_der2errno(int err)
+{
+	if (err > 0)
+		return EINVAL;
+
+	switch (err) {
+	case -DER_SUCCESS:
+		return 0;
+	case -DER_NO_PERM:
+	case -DER_EP_RO:
+	case -DER_EP_OLD:
+		return EPERM;
+	case -DER_ENOENT:
+	case -DER_NONEXIST:
+		return ENOENT;
+	case -DER_INVAL:
+	case -DER_NOTYPE:
+	case -DER_NOSCHEMA:
+	case -DER_NOLOCAL:
+	case -DER_NO_HDL:
+	case -DER_IO_INVAL:
+		return EINVAL;
+	case -DER_EXIST:
+		return EEXIST;
+	case -DER_UNREACH:
+		return EHOSTUNREACH;
+	case -DER_NOSPACE:
+		return ENOSPC;
+	case -DER_ALREADY:
+		return EALREADY;
+	case -DER_DOS:
+	case -DER_NOMEM:
+		return ENOMEM;
+	case -DER_TIMEDOUT:
+		return ETIMEDOUT;
+	case -DER_BUSY:
+	case -DER_EQ_BUSY:
+		return EBUSY;
+	case -DER_AGAIN:
+		return EAGAIN;
+	case -DER_PROTO:
+		return EPROTO;
+	case -DER_CANCELED:
+		return ECANCELED;
+	case -DER_OVERFLOW:
+		return EOVERFLOW;
+	case -DER_BADPATH:
+	case -DER_NOTDIR:
+		return ENOTDIR;
+	case -DER_STALE:
+		return ESTALE;
+	case -DER_INPROGRESS:
+		return EINPROGRESS;
+	case -DER_NOTSUPPORTED:
+		return ENOTSUP;
+	case -DER_IO:
+	default:
+		return EIO;
+	}
+}
+
 static int daos_fio_getevents(struct thread_data *td, unsigned int min,
 			      unsigned int max, const struct timespec *t)
 {
@@ -465,8 +533,7 @@ static int daos_fio_getevents(struct thread_data *td, unsigned int min,
 		rc = daos_eq_poll(dd->eqh, 0, DAOS_EQ_NOWAIT, max, evp);
 		if (rc < 0) {
 			log_err("Event poll failed: %d\n", rc);
-			td_verror(td, rc, "daos_eq_poll");
-			return events;
+			return -fio_daos_der2errno(rc);
 		}
 
 		for (i = 0; i < rc; i++) {
