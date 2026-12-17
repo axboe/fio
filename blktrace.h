@@ -46,7 +46,7 @@ static inline bool read_blktrace(struct thread_data* td)
 
 static inline int merge_blktrace_iologs(struct thread_data *td)
 {
-	return false;
+	return -1;
 }
 
 #endif

@@ -706,7 +706,7 @@ read_skip:
 	ret = fread(t, 1, sizeof(*t), bc->f);
 	if (ferror(bc->f)) {
 		td_verror(td, errno, "read blktrace file");
-		return ret;
+		return -1;
 	} else if (feof(bc->f)) {
 		if (!bc->length)
 			bc->length = bc->t.time;
@@ -752,6 +752,9 @@ int merge_blktrace_iologs(struct thread_data *td)
 	char *str, *ptr, *name, *merge_buf = NULL;
 	int i, ret;
 
+	if (!bcs)
+		return -ENOMEM;
+
 	ret = init_merge_param_list(td->o.merge_blktrace_scalars, bcs, nr_logs,
 				    100, offsetof(struct blktrace_cursor,
 						  scalar));
@@ -772,9 +775,17 @@ int merge_blktrace_iologs(struct thread_data *td)
 
 	/* setup output file */
 	merge_fp = fopen(td->o.merge_blktrace_file, "w");
+	if (!merge_fp) {
+		ret = -errno;
+		log_err("fio: could not open merge file: %s\n",
+			td->o.merge_blktrace_file);
+		goto err_param;
+	}
 	merge_buf = malloc(128 * 1024);
-	if (!merge_buf)
+	if (!merge_buf) {
+		ret = -ENOMEM;
 		goto err_out_file;
+	}
 	ret = setvbuf(merge_fp, merge_buf, _IOFBF, 128 * 1024);
 	if (ret)
 		goto err_out_file;
@@ -794,6 +805,7 @@ int merge_blktrace_iologs(struct thread_data *td)
 
 		if (!is_blktrace(name, &bcs[i].swap)) {
 			log_err("fio: file is not a blktrace: %s\n", name);
+			ret = -EINVAL;
 			free(str);
 			goto err_file;
 		}

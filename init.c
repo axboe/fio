@@ -1954,7 +1954,7 @@ static int add_job(struct thread_data *td, const char *jobname, int job_add_num,
 	if (td_steadystate_init(td))
 		goto err;
 
-	if (o->merge_blktrace_file && !merge_blktrace_iologs(td))
+	if (o->merge_blktrace_file && merge_blktrace_iologs(td))
 		goto err;
 
 	if (merge_blktrace_only) {
