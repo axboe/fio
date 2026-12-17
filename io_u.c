@@ -454,40 +454,44 @@ static int get_next_seq_offset(struct thread_data *td, struct fio_file *f,
         }
 
 	if (f->last_pos[ddir] < f->real_file_size) {
-		uint64_t pos;
+		uint64_t pos, end;
 
 		/*
-		 * Only rewind if we already hit the end
+		 * pos is relative to f->file_offset, and the caller adds
+		 * f->file_offset back, so the end of the I/O region must
+		 * be expressed in the same relative coordinates. It is
+		 * bounded by both f->io_size and the end of the file.
+		 */
+		end = f->io_size;
+		if (f->file_offset < f->real_file_size &&
+		    end > f->real_file_size - f->file_offset)
+			end = f->real_file_size - f->file_offset;
+
+		/*
+		 * Only rewind if we already hit the end. last_pos is an
+		 * absolute file offset, unlike pos below.
 		 */
 		if (f->last_pos[ddir] == f->file_offset &&
-		    f->file_offset && o->ddir_seq_add < 0) {
-			if (f->real_file_size > f->io_size)
-				f->last_pos[ddir] = f->io_size;
-			else
-				f->last_pos[ddir] = f->real_file_size;
-		}
+		    f->file_offset && o->ddir_seq_add < 0)
+			f->last_pos[ddir] = f->file_offset + end;
 
 		pos = f->last_pos[ddir] - f->file_offset;
 		if (pos && o->ddir_seq_add) {
 			pos += o->ddir_seq_add;
 
 			/*
-			 * If we reach beyond the end of the file
-			 * with holed IO, wrap around to the
-			 * beginning again. If we're doing backwards IO,
-			 * wrap to the end.
+			 * If we reach beyond the end of the I/O region
+			 * with holed IO, wrap around to the beginning
+			 * again. If we're doing backwards IO, wrap to
+			 * the end. Backwards IO underflows pos when it
+			 * steps before the beginning, which also lands
+			 * beyond end.
 			 */
-			if (pos >= f->real_file_size) {
+			if (pos >= end) {
 				if (o->ddir_seq_add > 0)
-					pos = f->file_offset;
-				else {
-					if (f->real_file_size > f->io_size)
-						pos = f->io_size;
-					else
-						pos = f->real_file_size;
-
-					pos += o->ddir_seq_add;
-				}
+					pos = 0;
+				else
+					pos = end + o->ddir_seq_add;
 			}
 		}
 
