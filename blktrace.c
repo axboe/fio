@@ -746,14 +746,20 @@ static int write_trace(FILE *fp, struct blk_io_trace *t)
 
 int merge_blktrace_iologs(struct thread_data *td)
 {
-	int nr_logs = get_max_str_idx(td->o.read_iolog_file);
-	struct blktrace_cursor *bcs = calloc(nr_logs,
-					     sizeof(struct blktrace_cursor));
+	int nr_logs;
+	struct blktrace_cursor *bcs;
 	struct blktrace_cursor *bc;
 	FILE *merge_fp;
 	char *str, *ptr, *name, *merge_buf = NULL;
 	int i, ret;
 
+	if (!td->o.read_iolog_file) {
+		log_err("fio: merge_blktrace_file requires read_iolog\n");
+		return -EINVAL;
+	}
+
+	nr_logs = get_max_str_idx(td->o.read_iolog_file);
+	bcs = calloc(nr_logs, sizeof(struct blktrace_cursor));
 	if (!bcs)
 		return -ENOMEM;
 
