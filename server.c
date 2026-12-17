@@ -228,7 +228,22 @@ static int fio_sendv_data(int sk, struct iovec *iov, int count)
 	ssize_t ret;
 
 	do {
+#ifdef MSG_NOSIGNAL
+		/*
+		 * The peer may have quit (e.g. job parsing failed)
+		 * before we send the next command. Fail with EPIPE
+		 * instead of dying with SIGPIPE before reading the
+		 * TEXT output explaining the failure.
+		 */
+		struct msghdr msg = {
+			.msg_iov = iov,
+			.msg_iovlen = count,
+		};
+
+		ret = sendmsg(sk, &msg, MSG_NOSIGNAL);
+#else
 		ret = writev(sk, iov, count);
+#endif
 		if (ret > 0) {
 			total_len -= ret;
 			if (!total_len)
@@ -1358,6 +1373,37 @@ static int handle_xmits(struct sk_out *sk_out)
 	return ret;
 }
 
+/*
+ * Flush queued output and drain any input the client pipelined
+ * (e.g. a RUN sent before it saw our QUIT) before closing. Closing
+ * a socket with unread input makes the peer discard its receive
+ * buffer (TCP RST), which loses queued TEXT output such as the
+ * warning that made job parsing fail with --warnings-fatal.
+ */
+static void fio_server_close_conn(struct sk_out *sk_out)
+{
+	char buf[4096];
+	int i;
+
+	handle_xmits(sk_out);
+
+#ifdef WIN32
+	shutdown(sk_out->sk, SD_SEND);
+#else
+	shutdown(sk_out->sk, SHUT_WR);
+#endif
+
+	for (i = 0; i < 16; i++) {
+		if (!fio_server_poll_fd(sk_out->sk, POLLIN, 1000))
+			break;
+		if (recv(sk_out->sk, buf, sizeof(buf), 0) <= 0)
+			break;
+	}
+
+	close(sk_out->sk);
+	sk_out->sk = -1;
+}
+
 static int handle_connection(struct sk_out *sk_out)
 {
 	struct fio_net_cmd *cmd = NULL;
@@ -1428,8 +1474,7 @@ static int handle_connection(struct sk_out *sk_out)
 
 	fio_server_terminate_fork_items(&job_list, false);
 
-	close(sk_out->sk);
-	sk_out->sk = -1;
+	fio_server_close_conn(sk_out);
 	__sk_out_drop(sk_out);
 	_exit(ret);
 }

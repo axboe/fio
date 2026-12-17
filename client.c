@@ -781,7 +781,14 @@ int fio_start_all_clients(void)
 
 		ret = fio_start_client(client);
 		if (ret) {
-			remove_client(client);
+			/*
+			 * The server may have quit while parsing the job,
+			 * with TEXT output still unread. Keep the client
+			 * so fio_handle_clients() can drain it instead of
+			 * discarding the explanation for the failure.
+			 */
+			if (!client->error)
+				client->error = 1;
 			continue;
 		}
 	}
@@ -1852,6 +1859,13 @@ int fio_handle_client(struct fio_client *client)
 	case FIO_NET_CMD_QUIT:
 		if (ops->quit)
 			ops->quit(client, cmd);
+		/*
+		 * A QUIT following STOP is the normal end of a run. A
+		 * QUIT before that means the server gave up, e.g. job
+		 * parsing failed, and the run must not report success.
+		 */
+		if (client->state != Client_stopped && !client->error)
+			client->error = 1;
 		remove_client(client);
 		break;
 	case FIO_NET_CMD_TEXT:
