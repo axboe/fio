@@ -194,6 +194,10 @@ static const struct opt_group fio_opt_cat_groups[] = {
 		.mask	= FIO_OPT_G_LIBMUFILE,
 	},
 	{
+		.name	= "libsufile I/O engine", /* libsufile */
+		.mask	= FIO_OPT_G_LIBSUFILE,
+	},
+	{
 		.name	= NULL,
 	},
 };
