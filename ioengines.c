@@ -387,7 +387,8 @@ enum fio_q_status td_io_queue(struct thread_data *td, struct io_u *io_u)
 	if (ddir_rw(ddir)) {
 		if (!(io_u->flags & IO_U_F_VER_LIST)) {
 			td->io_issues[ddir]++;
-			td->io_issue_bytes[ddir] += buflen;
+			if (!io_u_is_short_retry(io_u))
+				td->io_issue_bytes[ddir] += buflen;
 		}
 		td->rate_io_issue_bytes[ddir] += buflen;
 	}
@@ -400,7 +401,8 @@ enum fio_q_status td_io_queue(struct thread_data *td, struct io_u *io_u)
 	if (ret == FIO_Q_BUSY) {
 	       if (ddir_rw(ddir)) {
 			td->io_issues[ddir]--;
-			td->io_issue_bytes[ddir] -= buflen;
+			if (!io_u_is_short_retry(io_u))
+				td->io_issue_bytes[ddir] -= buflen;
 			td->rate_io_issue_bytes[ddir] -= buflen;
 		}
 		io_u_clear(td, io_u, IO_U_F_FLIGHT);

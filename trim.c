@@ -25,6 +25,7 @@ bool get_next_trim(struct thread_data *td, struct io_u *io_u)
 	remove_trim_entry(td, ipo);
 
 	io_u->offset = ipo->offset;
+	io_u->verify_offset = ipo->offset;
 	io_u->buflen = ipo->len;
 	io_u->file = ipo->file;
 

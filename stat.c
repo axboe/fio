@@ -3393,7 +3393,7 @@ void add_clat_sample(struct thread_data *td, enum fio_ddir ddir,
 		__td_io_u_lock(td);
 
 	if (io_u) {
-		offset = io_u->offset;
+		offset = io_u->verify_offset;
 		ioprio = io_u->ioprio;
 		clat_prio_index = io_u->clat_prio_index;
 	}
@@ -3531,7 +3531,7 @@ void add_lat_sample(struct thread_data *td, enum fio_ddir ddir,
 
 	if (td->lat_log) {
 		struct log_sample sample = { sample_val(nsec), ddir, bs,
-			io_u->offset, io_u->ioprio, 0 };
+			io_u->verify_offset, io_u->ioprio, 0 };
 
 		add_log_sample(td, td->lat_log, &sample);
 	}
@@ -3673,7 +3673,7 @@ void add_iops_sample(struct thread_data *td, struct io_u *io_u,
 
 	if (td->iops_log) {
 		struct log_sample sample = { sample_val(1), io_u->ddir, bytes,
-			io_u->offset, io_u->ioprio, 0 };
+			io_u->verify_offset, io_u->ioprio, 0 };
 
 		add_log_sample(td, td->iops_log, &sample);
 	}
