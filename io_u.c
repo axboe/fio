@@ -472,14 +472,15 @@ static int get_next_seq_offset(struct thread_data *td, struct fio_file *f,
 			pos += o->ddir_seq_add;
 
 			/*
-			 * If we reach beyond the end of the file
-			 * with holed IO, wrap around to the
-			 * beginning again. If we're doing backwards IO,
-			 * wrap to the end.
+			 * If we reach beyond the end of the I/O range with
+			 * holed IO, wrap around to the beginning again. If
+			 * we're doing backwards IO, wrap to the end. pos is
+			 * relative to file_offset, so use the same basis for
+			 * the range end.
 			 */
-			if (pos >= f->real_file_size) {
+			if (pos >= get_io_end(td, f) - f->file_offset) {
 				if (o->ddir_seq_add > 0)
-					pos = f->file_offset;
+					pos = 0;
 				else {
 					if (f->real_file_size > f->io_size)
 						pos = f->io_size;
