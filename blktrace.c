@@ -344,6 +344,14 @@ static bool queue_trace(struct thread_data *td, struct blk_io_trace *t,
 			return false;
 	}
 
+	if (fio_option_is_set(&td->o, blktrace_cpu) &&
+			td->o.blktrace_cpu != t->cpu) {
+		/* start the clock at the first IO in the trace on any CPU */
+		if (!*last_ttime && !(t->action & BLK_TC_ACT(BLK_TC_NOTIFY)))
+			*last_ttime = t->time;
+		return false;
+	}
+
 	if (!(t->action & BLK_TC_ACT(BLK_TC_NOTIFY))) {
 		delay = delay_since_ttime(td, t->time);
 		*last_ttime = t->time;

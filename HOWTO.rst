@@ -3953,6 +3953,12 @@ I/O replay
         reflects device traffic but preserve the original behavior of DISCARD, NOTIFY, 
         and FLUSH requests from queue action.
 
+.. option:: blktrace_cpu=int
+
+        When replaying a blktrace, the default behavior is to replay all of the
+        operations in the trace. This option allows you to specify a CPU number to
+        replay only the operations that were queued/issued on that CPU.
+
 Threads, processes and job synchronization
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

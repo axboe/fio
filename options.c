@@ -3892,6 +3892,15 @@ struct fio_option fio_options[FIO_MAX_OPTS] = {
 		.group	= FIO_OPT_G_IOLOG,
 	},
 	{
+		.name	= "blktrace_cpu",
+		.lname	= "Replay only IOs submitted by specified CPU",
+		.type	= FIO_OPT_INT,
+		.off1	= offsetof(struct thread_options, blktrace_cpu),
+		.help	= "Replay only IOs submitted by specified CPU",
+		.category = FIO_OPT_C_IO,
+		.group = FIO_OPT_G_IOLOG,
+	},
+	{
 		.name	= "merge_blktrace_iters",
 		.lname	= "Number of iterations to run per trace",
 		.type	= FIO_OPT_FLOAT_LIST,
