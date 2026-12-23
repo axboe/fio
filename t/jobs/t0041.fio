@@ -1,0 +1,41 @@
+#
+# Make sure fsync and fdatasync go to the file the writes went to.
+#
+# With nrfiles > 1, a sync was sent to the next file to be serviced instead
+# of the file that was just written, and it used up that file's turn, so
+# with round robin the writes kept going to the same file (GitHub issue
+# #1904).
+#
+# Expected result: every sync names the file of the write before it, and
+#                  round robin moves to the next file after each turn of
+#                  writes
+# Buggy result: syncs name a different file and the writes do not rotate
+#
+# run-fio-tests.py checks the iolog written by each job.
+#
+
+[global]
+rw=write
+bs=4k
+size=64k
+nrfiles=2
+
+[rr-fsync]
+fsync=1
+write_iolog=t0041-rr-fsync.iolog
+
+[rr2-fdatasync]
+file_service_type=roundrobin:2
+fdatasync=2
+write_iolog=t0041-rr2-fdatasync.iolog
+
+[rr3-fsync]
+nrfiles=3
+size=96k
+fsync=1
+write_iolog=t0041-rr3-fsync.iolog
+
+[random-fdatasync]
+file_service_type=random
+fdatasync=1
+write_iolog=t0041-random-fdatasync.iolog

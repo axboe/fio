@@ -449,6 +449,7 @@ enum fio_q_status td_io_queue(struct thread_data *td, struct io_u *io_u)
 		}
 
 		td->last_ddir_issued = ddir;
+		td->last_file_issued = io_u->file;
 	} else if (ret == FIO_Q_QUEUED) {
 		td->io_u_queued++;
 
@@ -461,6 +462,7 @@ enum fio_q_status td_io_queue(struct thread_data *td, struct io_u *io_u)
 			td_io_commit(td);
 
 		td->last_ddir_issued = ddir;
+		td->last_file_issued = io_u->file;
 	}
 
 	if (!td_ioengine_flagged(td, FIO_SYNCIO) &&
