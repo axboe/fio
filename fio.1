@@ -2188,6 +2188,13 @@ See the Building with libmufile section in README.rst for installation
 prerequisites and tests, and \fIhttps://developer.mthreads.com/\fR for vendor
 software and documentation. This ioengine defines engine specific options.
 .TP
+.B libsufile
+I/O engine supporting libsufile synchronous access to biren-fs and a
+GPUDirect Storage-supported filesystem. This engine performs
+I/O without transferring buffers between user-space and the kernel,
+unless \fBverify\fR is set or \fBsupa_io\fR is \fBposix\fR. Do not set
+\fBiomem\fR. This ioengine defines engine specific options.
+.TP
 .B dfs
 I/O engine supporting asynchronous read and write operations to the DAOS File
 System (DFS) via libdfs.
@@ -3056,10 +3063,10 @@ Example URIs:
 .RE
 .RE
 .TP
-.BI (libcufile,libhipfile,libmufile)gpu_dev_ids\fR=\fPstr
+.BI (libcufile,libhipfile,libmufile,libsufile)gpu_dev_ids\fR=\fPstr
 Specify the GPU IDs to use. This is a colon-separated list of int.
 GPUs are assigned to workers roundrobin. Default is 0.
-libcufile, libhipfile, and libmufile share this option.
+libcufile, libhipfile, libmufile and libsufile share this option.
 .TP
 .BI (libcufile)gpu_peer_access\fR=\fPstr
 Configure CUDA peer access in \fBcufile\fR mode. Default is \fBnone\fR. Set
@@ -3144,6 +3151,30 @@ musaMemcpy to transfer data between RAM and the GPU(s).
 Data is copied from GPU to RAM before a write and copied
 from RAM to GPU after a read. \fBverify\fR does not affect
 the use of musaMemcpy.
+.RE
+.RE
+.TP
+.BI (libsufile)supa_io\fR=\fPstr
+Specify the type of I/O to use with SUPA. This option
+takes the following values:
+.RS
+.RS
+.TP
+.B sufile (default)
+Use libsufile and biren-fs. This option performs I/O directly
+between a GPUDirect Storage filesystem and GPU buffers,
+avoiding use of a bounce buffer. If \fBverify\fR is set,
+supaMemcpy is used to copy verification data between RAM and GPU(s).
+Verification data is copied from RAM to GPU before a write
+and from GPU to RAM after a read.
+\fBdirect\fR must be 1.
+.TP
+.BI posix
+Use POSIX to perform I/O with a RAM buffer, and use
+supaMemcpy to transfer data between RAM and the GPU(s).
+Data is copied from GPU to RAM before a write and copied
+from RAM to GPU after a read. \fBverify\fR does not affect
+the use of supaMemcpy.
 .RE
 .RE
 .TP
