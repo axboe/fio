@@ -410,6 +410,13 @@ static inline bool os_cpu_has(cpu_features feature)
 }
 #endif
 
+#ifndef FIO_HAVE_SOCKET_ERRNO
+static inline int fio_socket_errno(void)
+{
+	return errno;
+}
+#endif
+
 #ifndef FIO_EMULATED_MKDIR_TWO
 # define fio_mkdir(path, mode)	mkdir(path, mode)
 #endif

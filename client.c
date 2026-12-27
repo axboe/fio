@@ -555,16 +555,16 @@ static int fio_client_connect_ip(struct fio_client *client)
 
 	fd = socket(domain, SOCK_STREAM, 0);
 	if (fd < 0) {
-		int ret = -errno;
+		int ret = -fio_socket_errno();
 
-		log_err("fio: socket: %s\n", strerror(errno));
+		log_err("fio: socket: %s\n", strerror(-ret));
 		return ret;
 	}
 
 	if (connect(fd, addr, socklen) < 0) {
-		int ret = -errno;
+		int ret = -fio_socket_errno();
 
-		log_err("fio: connect: %s\n", strerror(errno));
+		log_err("fio: connect: %s\n", strerror(-ret));
 		log_err("fio: failed to connect to %s:%u\n", client->hostname,
 								client->port);
 		close(fd);
@@ -587,17 +587,17 @@ static int fio_client_connect_sock(struct fio_client *client)
 
 	fd = socket(AF_UNIX, SOCK_STREAM, 0);
 	if (fd < 0) {
-		int ret = -errno;
+		int ret = -fio_socket_errno();
 
-		log_err("fio: socket: %s\n", strerror(errno));
+		log_err("fio: socket: %s\n", strerror(-ret));
 		return ret;
 	}
 
 	len = sizeof(addr->sun_family) + strlen(addr->sun_path) + 1;
 	if (connect(fd, (struct sockaddr *) addr, len) < 0) {
-		int ret = -errno;
+		int ret = -fio_socket_errno();
 
-		log_err("fio: connect; %s\n", strerror(errno));
+		log_err("fio: connect; %s\n", strerror(-ret));
 		close(fd);
 		return ret;
 	}

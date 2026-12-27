@@ -167,6 +167,48 @@ int win_to_posix_error(DWORD winerr)
 		return EFAULT;
 	case ERROR_FILE_INVALID:
 		return ENXIO;
+	case WSAEINTR:
+		return EINTR;
+	case WSAEACCES:
+		return EACCES;
+	case WSAEFAULT:
+		return EFAULT;
+	case WSAEINVAL:
+		return EINVAL;
+	case WSAEMFILE:
+		return EMFILE;
+	case WSAEWOULDBLOCK:
+		return EAGAIN;
+	case WSAENOTSOCK:
+		return ENOTSOCK;
+	case WSAEAFNOSUPPORT:
+		return EAFNOSUPPORT;
+	case WSAEADDRINUSE:
+		return EADDRINUSE;
+	case WSAEADDRNOTAVAIL:
+		return EADDRNOTAVAIL;
+	case WSAENETDOWN:
+		return ENETDOWN;
+	case WSAENETUNREACH:
+		return ENETUNREACH;
+	case WSAENETRESET:
+		return ENETRESET;
+	case WSAECONNABORTED:
+		return ECONNABORTED;
+	case WSAECONNRESET:
+		return ECONNRESET;
+	case WSAENOBUFS:
+		return ENOBUFS;
+	case WSAENOTCONN:
+		return ENOTCONN;
+	case WSAESHUTDOWN:
+		return EPIPE;
+	case WSAETIMEDOUT:
+		return ETIMEDOUT;
+	case WSAECONNREFUSED:
+		return ECONNREFUSED;
+	case WSAEHOSTUNREACH:
+		return EHOSTUNREACH;
 	default:
 		log_err("fio: windows error %lu not handled\n", winerr);
 		return EIO;
@@ -817,16 +859,17 @@ ssize_t readv(int fildes, const struct iovec *iov, int iovcnt)
 ssize_t writev(int fildes, const struct iovec *iov, int iovcnt)
 {
 	int i;
-	DWORD bytes_written = 0;
+	ssize_t bytes_written = 0;
 
 	for (i = 0; i < iovcnt; i++) {
 		int len;
 
 		len = send((SOCKET)fildes, iov[i].iov_base, iov[i].iov_len, 0);
 		if (len == SOCKET_ERROR) {
-			DWORD err = GetLastError();
-			errno = win_to_posix_error(err);
-			bytes_written = -1;
+			errno = fio_socket_errno();
+			/* like POSIX, only fail if nothing was sent */
+			if (!bytes_written)
+				bytes_written = -1;
 			break;
 		}
 		bytes_written += len;
@@ -847,6 +890,7 @@ int poll(struct pollfd fds[], nfds_t nfds, int timeout)
 	struct timeval tv;
 	struct timeval *to = NULL;
 	fd_set readfds, writefds, exceptfds;
+	int nr_valid = 0;
 	int i;
 	int rc;
 
@@ -872,10 +916,20 @@ int poll(struct pollfd fds[], nfds_t nfds, int timeout)
 			FD_SET(fds[i].fd, &writefds);
 
 		FD_SET(fds[i].fd, &exceptfds);
+		nr_valid++;
 	}
+
+	/* select() fails if there is nothing to wait for, poll() times out */
+	if (!nr_valid) {
+		Sleep(timeout);
+		return 0;
+	}
+
 	rc = select(nfds, &readfds, &writefds, &exceptfds, to);
 
-	if (rc != SOCKET_ERROR) {
+	if (rc == SOCKET_ERROR) {
+		errno = fio_socket_errno();
+	} else {
 		for (i = 0; i < nfds; i++) {
 			if (fds[i].fd == INVALID_SOCKET)
 				continue;

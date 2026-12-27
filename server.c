@@ -303,6 +303,9 @@ static int fio_recv_data(int sk, void *buf, unsigned int len, bool wait)
 	do {
 		int ret = recv(sk, p, len, flags);
 
+		if (ret < 0)
+			errno = fio_socket_errno();
+
 		if (ret > 0) {
 			len -= ret;
 			if (!len)
@@ -1459,7 +1462,7 @@ static int get_my_addr_str(int sk)
 
 	ret = getsockname(sk, sockaddr_p, &len);
 	if (ret) {
-		log_err("fio: getsockname: %s\n", strerror(errno));
+		log_err("fio: getsockname: %s\n", strerror(fio_socket_errno()));
 		return -1;
 	}
 
@@ -1595,7 +1598,8 @@ static int accept_loop(int listen_sk)
 			sk = accept(listen_sk, (struct sockaddr *) &addr, &len);
 
 		if (sk < 0) {
-			log_err("fio: accept: %s\n", strerror(errno));
+			log_err("fio: accept: %s\n",
+					strerror(fio_socket_errno()));
 			return -1;
 		}
 
@@ -2483,13 +2487,14 @@ static int fio_init_server_ip(void)
 		sk = socket(AF_INET, SOCK_STREAM, 0);
 
 	if (sk < 0) {
-		log_err("fio: socket: %s\n", strerror(errno));
+		log_err("fio: socket: %s\n", strerror(fio_socket_errno()));
 		return -1;
 	}
 
 	opt = 1;
 	if (setsockopt(sk, SOL_SOCKET, SO_REUSEADDR, (void *)&opt, sizeof(opt)) < 0) {
-		log_err("fio: setsockopt(REUSEADDR): %s\n", strerror(errno));
+		log_err("fio: setsockopt(REUSEADDR): %s\n",
+				strerror(fio_socket_errno()));
 		close(sk);
 		return -1;
 	}
@@ -2518,7 +2523,7 @@ static int fio_init_server_ip(void)
 	}
 
 	if (bind(sk, addr, socklen) < 0) {
-		log_err("fio: bind: %s\n", strerror(errno));
+		log_err("fio: bind: %s\n", strerror(fio_socket_errno()));
 		log_info("fio: failed with IPv%c %s\n", use_ipv6 ? '6' : '4', str);
 		close(sk);
 		return -1;
@@ -2536,7 +2541,7 @@ static int fio_init_server_sock(void)
 
 	sk = socket(AF_UNIX, SOCK_STREAM, 0);
 	if (sk < 0) {
-		log_err("fio: socket: %s\n", strerror(errno));
+		log_err("fio: socket: %s\n", strerror(fio_socket_errno()));
 		return -1;
 	}
 
@@ -2548,7 +2553,7 @@ static int fio_init_server_sock(void)
 	len = sizeof(addr.sun_family) + strlen(bind_sock) + 1;
 
 	if (bind(sk, (struct sockaddr *) &addr, len) < 0) {
-		log_err("fio: bind: %s\n", strerror(errno));
+		log_err("fio: bind: %s\n", strerror(fio_socket_errno()));
 		close(sk);
 		return -1;
 	}
@@ -2600,7 +2605,7 @@ static int fio_init_server_connection(void)
 	log_info("fio: server listening on %s\n", bind_str);
 
 	if (listen(sk, 4) < 0) {
-		log_err("fio: listen: %s\n", strerror(errno));
+		log_err("fio: listen: %s\n", strerror(fio_socket_errno()));
 		close(sk);
 		return -1;
 	}
