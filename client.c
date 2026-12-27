@@ -762,8 +762,14 @@ int fio_clients_connect(void)
 
 int fio_start_client(struct fio_client *client)
 {
+	int ret;
+
 	dprint(FD_NET, "client: start %s\n", client->hostname);
-	return fio_net_send_simple_cmd(client->fd, FIO_NET_CMD_RUN, 0, NULL);
+	ret = fio_net_send_simple_cmd(client->fd, FIO_NET_CMD_RUN, 0, NULL);
+	if (ret)
+		log_err("fio: failed to start the job on %s\n", client->hostname);
+
+	return ret;
 }
 
 int fio_start_all_clients(void)
@@ -806,6 +812,9 @@ static int __fio_client_send_remote_ini(struct fio_client *client,
 
 	client->sent_job = true;
 	ret = fio_net_send_cmd(client->fd, FIO_NET_CMD_LOAD_FILE, pdu, p_size,NULL, NULL);
+	if (ret)
+		log_err("fio: failed to send job file %s to %s\n", filename,
+				client->hostname);
 	free(pdu);
 	return ret;
 }
@@ -863,6 +872,9 @@ static int __fio_client_send_local_ini(struct fio_client *client,
 
 	client->sent_job = true;
 	ret = fio_net_send_cmd(client->fd, FIO_NET_CMD_JOB, pdu, p_size, NULL, NULL);
+	if (ret)
+		log_err("fio: failed to send job file %s to %s\n", filename,
+				client->hostname);
 	free(pdu);
 	close(fd);
 	return ret;
