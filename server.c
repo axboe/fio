@@ -238,6 +238,7 @@ static int fio_sendv_data(int sk, struct iovec *iov, int count)
 				if (ret >= iov->iov_len) {
 					ret -= iov->iov_len;
 					iov++;
+					count--;
 					continue;
 				}
 				iov->iov_base += ret;
