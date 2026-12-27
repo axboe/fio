@@ -2629,6 +2629,12 @@ int fio_server_parse_host(const char *host, int ipv6, struct in_addr *inp,
 			.ai_family = ipv6 ? AF_INET6 : AF_INET,
 			.ai_socktype = SOCK_STREAM,
 		};
+#ifdef WIN32
+		WSADATA wsd;
+
+		/* options are parsed before the client or server is started */
+		WSAStartup(MAKEWORD(2, 2), &wsd);
+#endif
 
 		ret = getaddrinfo(host, NULL, &hints, &res);
 		if (ret) {
