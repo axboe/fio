@@ -334,12 +334,30 @@ int str_to_float(const char *str, double *val, int is_time)
 	if (str[0] == '(') {
 		rc = evaluate_arithmetic_expression(str, &ival, &dval, 1.0, is_time);
 		if (!rc) {
+			unsigned long long bits;
+
 			*val = dval;
-			return 1;
+			memcpy(&bits, val, sizeof(bits));
+			return (bits & 0x7ff0000000000000ULL) !=
+				0x7ff0000000000000ULL;
 		}
 	}
 #endif
-	return 1 == sscanf(str, "%lf", val);
+	if (sscanf(str, "%lf", val) != 1)
+		return 0;
+	/*
+	 * Reject nan/inf, which slip past every range comparison.
+	 * Inspect the exponent bits directly: fio is built with
+	 * -ffast-math, so isfinite() is folded away.
+	 */
+	{
+		unsigned long long bits;
+
+		memcpy(&bits, val, sizeof(bits));
+		if ((bits & 0x7ff0000000000000ULL) == 0x7ff0000000000000ULL)
+			return 0;
+	}
+	return 1;
 }
 
 /*
@@ -381,24 +399,42 @@ int str_to_decimal(const char *str, long long *val, int kilo, void *data,
 		else
 			base = 10;
 
+		errno = 0;
 		*val = strtoll(str, &endptr, base);
 		if (*val == 0 && endptr == str)
 			return 1;
-		if (*val == LONG_MAX && errno == ERANGE)
+		if ((*val == LLONG_MAX || *val == LLONG_MIN) &&
+		    errno == ERANGE)
 			return 1;
 	}
 
-	if (kilo) {
+	{
 		unsigned long long mult;
 		int perc = 0;
 
-		mult = get_mult_bytes(str, len, data, &perc);
-		if (perc)
-			*val = -1ULL - *val;
+		if (kilo)
+			mult = get_mult_bytes(str, len, data, &perc);
 		else
-			*val *= mult;
-	} else
-		*val *= get_mult_time(str, len, is_seconds);
+			mult = get_mult_time(str, len, is_seconds);
+
+		if (perc) {
+			if (*val < 0)
+				return 1;
+			*val = -1ULL - *val;
+		} else {
+			/*
+			 * The suffix multiplier must not wrap the value
+			 * around: e.g. size=9007199254740992p used to
+			 * silently become 0.
+			 */
+			if (*val > 0 && mult > (unsigned long long)LLONG_MAX / *val)
+				return 1;
+			if (*val < -1 &&
+			    mult > (unsigned long long)(LLONG_MIN / *val))
+				return 1;
+			*val *= (long long)mult;
+		}
+	}
 
 	return 0;
 }
@@ -462,17 +498,23 @@ static int check_range_bytes(const char *str, long long *val, void *data)
 
 static int check_int(const char *p, int *val)
 {
+	char *endptr;
+	long v;
+	int base = 10;
+
 	if (!strlen(p))
 		return 1;
-	if (strstr(p, "0x") || strstr(p, "0X")) {
-		if (sscanf(p, "%x", val) == 1)
-			return 0;
-	} else {
-		if (sscanf(p, "%u", val) == 1)
-			return 0;
-	}
+	if (strstr(p, "0x") || strstr(p, "0X"))
+		base = 16;
 
-	return 1;
+	errno = 0;
+	v = strtol(p, &endptr, base);
+	if (errno == ERANGE || endptr == p || *endptr != '\0' ||
+	    v < INT_MIN || v > INT_MAX)
+		return 1;
+
+	*val = (int)v;
+	return 0;
 }
 
 static size_t opt_len(const char *str)
@@ -518,29 +560,22 @@ static const char *opt_type_name(const struct fio_option *o)
 	return "OPT_UNKNOWN?";
 }
 
-static bool val_too_large(const struct fio_option *o, unsigned long long val,
-			  bool is_uint)
+static bool val_too_large(const struct fio_option *o, long long val)
 {
-	if (!o->maxval)
+	if (!o->maxval || o->maxval > (unsigned long long)LLONG_MAX)
 		return false;
 
-	if (is_uint) {
-		if ((int) val < 0)
-			return (int) val > (int) o->maxval;
-		return (unsigned int) val > o->maxval;
-	}
-
-	return val > o->maxval;
+	/*
+	 * Compare at full width. Casting to int/unsigned int first let
+	 * values such as iodepth=4294967297 wrap to 1 and pass.
+	 */
+	return val > (long long)o->maxval;
 }
 
-static bool val_too_small(const struct fio_option *o, unsigned long long val,
-			  bool is_uint)
+static bool val_too_small(const struct fio_option *o, long long val)
 {
 	if (!o->minval)
 		return false;
-
-	if (is_uint)
-		return (int) val < o->minval;
 
 	return val < o->minval;
 }
@@ -657,17 +692,46 @@ static int __handle_option(const struct fio_option *o, const char *ptr,
 
 		if (ret)
 			break;
+		if (o->type == FIO_OPT_INT) {
+			/*
+			 * Stored in an int/unsigned int field, so anything
+			 * wider would silently truncate. Negative values
+			 * are only meaningful for options that declare a
+			 * negative minimum (e.g. nice); a percent suffix
+			 * encodes as a negative value and is not decoded
+			 * for INT options.
+			 */
+			if (ull > UINT_MAX || ull < INT_MIN ||
+			    (ull < 0 && ull < o->minval)) {
+				log_err("%s: value out of range: %lld\n",
+					o->name, ull);
+				return 1;
+			}
+		} else if (ull < 0 &&
+			   !(o->type == FIO_OPT_STR_VAL_ZONE &&
+			     tmp[0] && tmp[strlen(tmp) - 1] == '%')) {
+			/*
+			 * Unsigned options must not accept negative
+			 * values (size=-1 used to become a huge size, or
+			 * 0% via the percent encoding). The percent
+			 * encoding itself is only decoded by the
+			 * STR_VAL_ZONE callbacks (size/offset/...).
+			 */
+			log_err("%s: value out of range: %lld\n",
+				o->name, ull);
+			return 1;
+		}
 		if (o->pow2 && !is_power_of_2(ull)) {
 			log_err("%s: must be a power-of-2\n", o->name);
 			return 1;
 		}
 
-		if (val_too_large(o, ull, o->type == FIO_OPT_INT)) {
+		if (val_too_large(o, ull)) {
 			log_err("%s: max value out of range: %llu"
 				" (%llu max)\n", o->name, ull, o->maxval);
 			return 1;
 		}
-		if (val_too_small(o, ull, o->type == FIO_OPT_INT)) {
+		if (val_too_small(o, ull)) {
 			log_err("%s: min value out of range: %lld"
 				" (%d min)\n", o->name, ull, o->minval);
 			return 1;
@@ -963,7 +1027,7 @@ store_option_value:
 								il, o->maxval);
 			return 1;
 		}
-		if (o->minval && il < o->minval) {
+		if (il < o->minval) {
 			log_err("min value out of range: %d (%d min)\n",
 								il, o->minval);
 			return 1;
