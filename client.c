@@ -533,6 +533,22 @@ static void probe_client(struct fio_client *client)
 	fio_net_send_cmd(client->fd, FIO_NET_CMD_PROBE, &pdu, sizeof(pdu), &tag, &client->cmd_list);
 }
 
+/*
+ * If the server goes away, sending to it should fail with an error instead of
+ * killing us with SIGPIPE. Only do that for the socket, a closed stdout should
+ * still end the client. Where SO_NOSIGPIPE doesn't exist, server.c passes
+ * MSG_NOSIGNAL to each send.
+ */
+static void fio_client_no_sigpipe(int fd)
+{
+#ifdef SO_NOSIGPIPE
+	int opt = 1;
+
+	if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &opt, sizeof(opt)) < 0)
+		log_err("fio: setsockopt(SO_NOSIGPIPE): %s\n", strerror(errno));
+#endif
+}
+
 static int fio_client_connect_ip(struct fio_client *client)
 {
 	struct sockaddr *addr;
@@ -560,6 +576,8 @@ static int fio_client_connect_ip(struct fio_client *client)
 		log_err("fio: socket: %s\n", strerror(-ret));
 		return ret;
 	}
+
+	fio_client_no_sigpipe(fd);
 
 	if (connect(fd, addr, socklen) < 0) {
 		int ret = -fio_socket_errno();
@@ -592,6 +610,8 @@ static int fio_client_connect_sock(struct fio_client *client)
 		log_err("fio: socket: %s\n", strerror(-ret));
 		return ret;
 	}
+
+	fio_client_no_sigpipe(fd);
 
 	len = sizeof(addr->sun_family) + strlen(addr->sun_path) + 1;
 	if (connect(fd, (struct sockaddr *) addr, len) < 0) {

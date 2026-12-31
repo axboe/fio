@@ -222,13 +222,33 @@ static ssize_t iov_total_len(const struct iovec *iov, int count)
 	return ret;
 }
 
+static ssize_t fio_writev(int sk, struct iovec *iov, int count)
+{
+#ifdef MSG_NOSIGNAL
+	/*
+	 * The server has a SIGPIPE handler. The client doesn't, it should get
+	 * an error if the server goes away.
+	 */
+	if (!is_backend) {
+		struct msghdr msg = {
+			.msg_iov	= iov,
+			.msg_iovlen	= count,
+		};
+
+		return sendmsg(sk, &msg, MSG_NOSIGNAL);
+	}
+#endif
+
+	return writev(sk, iov, count);
+}
+
 static int fio_sendv_data(int sk, struct iovec *iov, int count)
 {
 	ssize_t total_len = iov_total_len(iov, count);
 	ssize_t ret;
 
 	do {
-		ret = writev(sk, iov, count);
+		ret = fio_writev(sk, iov, count);
 		if (ret > 0) {
 			total_len -= ret;
 			if (!total_len)
