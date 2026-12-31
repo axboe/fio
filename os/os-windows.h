@@ -31,6 +31,7 @@
 #define FIO_HAVE_CPU_AFFINITY
 #define FIO_HAVE_CHARDEV_SIZE
 #define FIO_HAVE_GETTID
+#define FIO_HAVE_SOCKET_ERRNO
 #define FIO_EMULATED_MKDIR_TWO
 
 #define FIO_PREFERRED_ENGINE		"windowsaio"
@@ -216,6 +217,12 @@ static inline int fio_mkdir(const char *path, mode_t mode) {
 	}
 
 	return 0;
+}
+
+/* Winsock calls don't set errno */
+static inline int fio_socket_errno(void)
+{
+	return win_to_posix_error(WSAGetLastError());
 }
 
 int first_set_cpu(os_cpu_mask_t *cpumask);

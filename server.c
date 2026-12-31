@@ -222,13 +222,33 @@ static ssize_t iov_total_len(const struct iovec *iov, int count)
 	return ret;
 }
 
+static ssize_t fio_writev(int sk, struct iovec *iov, int count)
+{
+#ifdef MSG_NOSIGNAL
+	/*
+	 * The server has a SIGPIPE handler. The client doesn't, it should get
+	 * an error if the server goes away.
+	 */
+	if (!is_backend) {
+		struct msghdr msg = {
+			.msg_iov	= iov,
+			.msg_iovlen	= count,
+		};
+
+		return sendmsg(sk, &msg, MSG_NOSIGNAL);
+	}
+#endif
+
+	return writev(sk, iov, count);
+}
+
 static int fio_sendv_data(int sk, struct iovec *iov, int count)
 {
 	ssize_t total_len = iov_total_len(iov, count);
 	ssize_t ret;
 
 	do {
-		ret = writev(sk, iov, count);
+		ret = fio_writev(sk, iov, count);
 		if (ret > 0) {
 			total_len -= ret;
 			if (!total_len)
@@ -238,6 +258,7 @@ static int fio_sendv_data(int sk, struct iovec *iov, int count)
 				if (ret >= iov->iov_len) {
 					ret -= iov->iov_len;
 					iov++;
+					count--;
 					continue;
 				}
 				iov->iov_base += ret;
@@ -301,6 +322,9 @@ static int fio_recv_data(int sk, void *buf, unsigned int len, bool wait)
 
 	do {
 		int ret = recv(sk, p, len, flags);
+
+		if (ret < 0)
+			errno = fio_socket_errno();
 
 		if (ret > 0) {
 			len -= ret;
@@ -1458,7 +1482,7 @@ static int get_my_addr_str(int sk)
 
 	ret = getsockname(sk, sockaddr_p, &len);
 	if (ret) {
-		log_err("fio: getsockname: %s\n", strerror(errno));
+		log_err("fio: getsockname: %s\n", strerror(fio_socket_errno()));
 		return -1;
 	}
 
@@ -1594,7 +1618,8 @@ static int accept_loop(int listen_sk)
 			sk = accept(listen_sk, (struct sockaddr *) &addr, &len);
 
 		if (sk < 0) {
-			log_err("fio: accept: %s\n", strerror(errno));
+			log_err("fio: accept: %s\n",
+					strerror(fio_socket_errno()));
 			return -1;
 		}
 
@@ -2482,13 +2507,14 @@ static int fio_init_server_ip(void)
 		sk = socket(AF_INET, SOCK_STREAM, 0);
 
 	if (sk < 0) {
-		log_err("fio: socket: %s\n", strerror(errno));
+		log_err("fio: socket: %s\n", strerror(fio_socket_errno()));
 		return -1;
 	}
 
 	opt = 1;
 	if (setsockopt(sk, SOL_SOCKET, SO_REUSEADDR, (void *)&opt, sizeof(opt)) < 0) {
-		log_err("fio: setsockopt(REUSEADDR): %s\n", strerror(errno));
+		log_err("fio: setsockopt(REUSEADDR): %s\n",
+				strerror(fio_socket_errno()));
 		close(sk);
 		return -1;
 	}
@@ -2517,7 +2543,7 @@ static int fio_init_server_ip(void)
 	}
 
 	if (bind(sk, addr, socklen) < 0) {
-		log_err("fio: bind: %s\n", strerror(errno));
+		log_err("fio: bind: %s\n", strerror(fio_socket_errno()));
 		log_info("fio: failed with IPv%c %s\n", use_ipv6 ? '6' : '4', str);
 		close(sk);
 		return -1;
@@ -2535,7 +2561,7 @@ static int fio_init_server_sock(void)
 
 	sk = socket(AF_UNIX, SOCK_STREAM, 0);
 	if (sk < 0) {
-		log_err("fio: socket: %s\n", strerror(errno));
+		log_err("fio: socket: %s\n", strerror(fio_socket_errno()));
 		return -1;
 	}
 
@@ -2547,7 +2573,7 @@ static int fio_init_server_sock(void)
 	len = sizeof(addr.sun_family) + strlen(bind_sock) + 1;
 
 	if (bind(sk, (struct sockaddr *) &addr, len) < 0) {
-		log_err("fio: bind: %s\n", strerror(errno));
+		log_err("fio: bind: %s\n", strerror(fio_socket_errno()));
 		close(sk);
 		return -1;
 	}
@@ -2599,7 +2625,7 @@ static int fio_init_server_connection(void)
 	log_info("fio: server listening on %s\n", bind_str);
 
 	if (listen(sk, 4) < 0) {
-		log_err("fio: listen: %s\n", strerror(errno));
+		log_err("fio: listen: %s\n", strerror(fio_socket_errno()));
 		close(sk);
 		return -1;
 	}
@@ -2623,6 +2649,12 @@ int fio_server_parse_host(const char *host, int ipv6, struct in_addr *inp,
 			.ai_family = ipv6 ? AF_INET6 : AF_INET,
 			.ai_socktype = SOCK_STREAM,
 		};
+#ifdef WIN32
+		WSADATA wsd;
+
+		/* options are parsed before the client or server is started */
+		WSAStartup(MAKEWORD(2, 2), &wsd);
+#endif
 
 		ret = getaddrinfo(host, NULL, &hints, &res);
 		if (ret) {

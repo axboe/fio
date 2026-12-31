@@ -533,6 +533,22 @@ static void probe_client(struct fio_client *client)
 	fio_net_send_cmd(client->fd, FIO_NET_CMD_PROBE, &pdu, sizeof(pdu), &tag, &client->cmd_list);
 }
 
+/*
+ * If the server goes away, sending to it should fail with an error instead of
+ * killing us with SIGPIPE. Only do that for the socket, a closed stdout should
+ * still end the client. Where SO_NOSIGPIPE doesn't exist, server.c passes
+ * MSG_NOSIGNAL to each send.
+ */
+static void fio_client_no_sigpipe(int fd)
+{
+#ifdef SO_NOSIGPIPE
+	int opt = 1;
+
+	if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &opt, sizeof(opt)) < 0)
+		log_err("fio: setsockopt(SO_NOSIGPIPE): %s\n", strerror(errno));
+#endif
+}
+
 static int fio_client_connect_ip(struct fio_client *client)
 {
 	struct sockaddr *addr;
@@ -555,16 +571,18 @@ static int fio_client_connect_ip(struct fio_client *client)
 
 	fd = socket(domain, SOCK_STREAM, 0);
 	if (fd < 0) {
-		int ret = -errno;
+		int ret = -fio_socket_errno();
 
-		log_err("fio: socket: %s\n", strerror(errno));
+		log_err("fio: socket: %s\n", strerror(-ret));
 		return ret;
 	}
 
-	if (connect(fd, addr, socklen) < 0) {
-		int ret = -errno;
+	fio_client_no_sigpipe(fd);
 
-		log_err("fio: connect: %s\n", strerror(errno));
+	if (connect(fd, addr, socklen) < 0) {
+		int ret = -fio_socket_errno();
+
+		log_err("fio: connect: %s\n", strerror(-ret));
 		log_err("fio: failed to connect to %s:%u\n", client->hostname,
 								client->port);
 		close(fd);
@@ -587,17 +605,19 @@ static int fio_client_connect_sock(struct fio_client *client)
 
 	fd = socket(AF_UNIX, SOCK_STREAM, 0);
 	if (fd < 0) {
-		int ret = -errno;
+		int ret = -fio_socket_errno();
 
-		log_err("fio: socket: %s\n", strerror(errno));
+		log_err("fio: socket: %s\n", strerror(-ret));
 		return ret;
 	}
 
+	fio_client_no_sigpipe(fd);
+
 	len = sizeof(addr->sun_family) + strlen(addr->sun_path) + 1;
 	if (connect(fd, (struct sockaddr *) addr, len) < 0) {
-		int ret = -errno;
+		int ret = -fio_socket_errno();
 
-		log_err("fio: connect; %s\n", strerror(errno));
+		log_err("fio: connect; %s\n", strerror(-ret));
 		close(fd);
 		return ret;
 	}
@@ -762,8 +782,14 @@ int fio_clients_connect(void)
 
 int fio_start_client(struct fio_client *client)
 {
+	int ret;
+
 	dprint(FD_NET, "client: start %s\n", client->hostname);
-	return fio_net_send_simple_cmd(client->fd, FIO_NET_CMD_RUN, 0, NULL);
+	ret = fio_net_send_simple_cmd(client->fd, FIO_NET_CMD_RUN, 0, NULL);
+	if (ret)
+		log_err("fio: failed to start the job on %s\n", client->hostname);
+
+	return ret;
 }
 
 int fio_start_all_clients(void)
@@ -806,6 +832,9 @@ static int __fio_client_send_remote_ini(struct fio_client *client,
 
 	client->sent_job = true;
 	ret = fio_net_send_cmd(client->fd, FIO_NET_CMD_LOAD_FILE, pdu, p_size,NULL, NULL);
+	if (ret)
+		log_err("fio: failed to send job file %s to %s\n", filename,
+				client->hostname);
 	free(pdu);
 	return ret;
 }
@@ -863,6 +892,9 @@ static int __fio_client_send_local_ini(struct fio_client *client,
 
 	client->sent_job = true;
 	ret = fio_net_send_cmd(client->fd, FIO_NET_CMD_JOB, pdu, p_size, NULL, NULL);
+	if (ret)
+		log_err("fio: failed to send job file %s to %s\n", filename,
+				client->hostname);
 	free(pdu);
 	close(fd);
 	return ret;
